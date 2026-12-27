@@ -905,7 +905,7 @@
 
 			interrupts = <GIC_SPI 79 IRQ_TYPE_LEVEL_LOW>;
 
-			clocks = <&infracfg CLK_TOP_MSDC50_0>,
+			clocks = <&topckgen CLK_TOP_MSDC50_0>,
 				 <&infracfg CLK_IFR_MSDC0>,
 				 <&infracfg CLK_IFR_MSDC0_SRC>;
 			clock-names = "source", "hclk", "source_cg";
