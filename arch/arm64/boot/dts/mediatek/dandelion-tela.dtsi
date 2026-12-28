@@ -1,0 +1,74 @@
+&framebuffer0 {
+	status = "disabled";
+};
+
+&pio {
+	i2c6_tela_pins: i2c6-tela-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO161__FUNC_SCL6>,
+				 <PINMUX_GPIO162__FUNC_SDA6>;
+			bias-pull-up;
+		};
+	};
+};
+
+&i2c6 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c6_tela_pins>;
+	clock-frequency = <100000>;
+	status = "okay";
+
+	regulator@3e {
+		compatible = "ti,tps65132";
+		reg = <0x3e>;
+
+		tela_vsp: outp {
+			regulator-name = "tela-vsp";
+			regulator-min-microvolt = <5900000>;
+			regulator-max-microvolt = <5900000>;
+			regulator-boot-on;
+			enable-gpios = <&pio 168 GPIO_ACTIVE_HIGH>;
+		};
+
+		tela_vsn: outn {
+			regulator-name = "tela-vsn";
+			regulator-min-microvolt = <5900000>;
+			regulator-max-microvolt = <5900000>;
+			regulator-boot-on;
+			enable-gpios = <&pio 173 GPIO_ACTIVE_HIGH>;
+		};
+	};
+};
+
+&dsi_phy {
+	status = "okay";
+};
+
+&dsi {
+	status = "okay";
+
+	panel@0 {
+		compatible = "helitai,ft8006s-ac";
+		reg = <0>;
+		reset-gpios = <&pio 45 GPIO_ACTIVE_LOW>;
+		vsp-supply = <&tela_vsp>;
+		vsn-supply = <&tela_vsn>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&dsi_out>;
+			};
+		};
+	};
+
+	port {
+		dsi_out: endpoint {
+			remote-endpoint = <&panel_in>;
+		};
+	};
+};
+
+&i2c6 {
+	reg = <0 0x1100d100 0 0x0f00>,
+	      <0 0x11000600 0 0x0080>;
+};

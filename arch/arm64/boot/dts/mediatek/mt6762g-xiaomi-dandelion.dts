@@ -574,3 +574,4 @@ phy-supply = <&mt6357_vusb33_fixed_reg>;
 	};
 };
 #include "dandelion-toque.dtsi"
+#include "dandelion-tela.dtsi"
