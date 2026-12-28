@@ -39,6 +39,7 @@
 *.mod
 *.mod.c
 *.o
+.output/
 *.o.*
 *.patch
 *.pyc

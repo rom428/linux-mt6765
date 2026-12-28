@@ -1,0 +1,5 @@
+config TOUCHSCREEN_FTS_SPI
+	tristate "Focaltech FT8006S SPI touchscreen (Redmi 9A)"
+	depends on SPI
+	help
+	  Vendor FocalTech FT8006S SPI driver.
