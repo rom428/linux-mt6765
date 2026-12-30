@@ -12,6 +12,7 @@
 #include <linux/regmap.h>
 #include <linux/types.h>
 #include <linux/usb/phy.h>
+#include <linux/devm-helpers.h>
 #include <linux/device.h>
 #include <linux/moduleparam.h>
 #include <linux/slab.h>
@@ -150,6 +151,8 @@
 
 #define BQ256XX_REG_RST		BIT(7)
 
+#define BQ256XX_POLL_INTERVAL_MS	5000
+
 /**
  * struct bq256xx_init_data -
  * @ichg: fast charge current
@@ -220,6 +223,7 @@ enum bq256xx_id {
  * @usb_nb: notifier block
  * @usb_work: usb work queue
  * @usb_event: usb_event code
+ * @poll_work: checks the state when there is no interrupt
  *
  * @model_name: i2c name string
  *
@@ -241,6 +245,7 @@ struct bq256xx_device {
 	struct notifier_block usb_nb;
 	struct work_struct usb_work;
 	unsigned long usb_event;
+	struct delayed_work poll_work;
 
 	char model_name[I2C_NAME_SIZE];
 
@@ -875,6 +880,13 @@ static int bq256xx_set_charger_property(struct power_supply *psy,
 		ret = bq->chip_info->bq256xx_set_iindpm(bq, val->intval);
 		if (ret)
 			return ret;
+
+		/* Read it back, because it is rounded to what the chip supports */
+		ret = bq->chip_info->bq256xx_get_iindpm(bq);
+		if (ret < 0)
+			return ret;
+		bq->init_data.iindpm = ret;
+		ret = 0;
 		break;
 
 	case POWER_SUPPLY_PROP_STATUS:
@@ -1143,27 +1155,60 @@ static bool bq256xx_state_changed(struct bq256xx_device *bq,
 	return memcmp(&old_state, new_state, sizeof(struct bq256xx_state)) != 0;
 }
 
-static irqreturn_t bq256xx_irq_handler_thread(int irq, void *private)
+/* The chip changes the input current limit when an adapter is connected */
+static int bq256xx_restore_iindpm(struct bq256xx_device *bq)
 {
-	struct bq256xx_device *bq = private;
+	int ret = bq->chip_info->bq256xx_get_iindpm(bq);
+
+	if (ret < 0 || ret == bq->init_data.iindpm)
+		return ret;
+
+	return bq->chip_info->bq256xx_set_iindpm(bq, bq->init_data.iindpm);
+}
+
+static void bq256xx_update_state(struct bq256xx_device *bq)
+{
 	struct bq256xx_state state;
 	int ret;
 
 	ret = bq256xx_get_state(bq, &state);
 	if (ret < 0)
-		goto irq_out;
+		return;
+
+	if (state.online) {
+		ret = bq256xx_restore_iindpm(bq);
+		if (ret < 0)
+			dev_err_ratelimited(bq->dev,
+					    "Failed to restore the input current limit: %d\n",
+					    ret);
+	}
 
 	if (!bq256xx_state_changed(bq, &state))
-		goto irq_out;
+		return;
 
 	mutex_lock(&bq->lock);
 	bq->state = state;
 	mutex_unlock(&bq->lock);
 
 	power_supply_changed(bq->charger);
+}
 
-irq_out:
+static irqreturn_t bq256xx_irq_handler_thread(int irq, void *private)
+{
+	bq256xx_update_state(private);
+
 	return IRQ_HANDLED;
+}
+
+static void bq256xx_poll_work(struct work_struct *work)
+{
+	struct bq256xx_device *bq = container_of(to_delayed_work(work),
+						 struct bq256xx_device,
+						 poll_work);
+
+	bq256xx_update_state(bq);
+	queue_delayed_work(system_freezable_power_efficient_wq, &bq->poll_work,
+			   msecs_to_jiffies(BQ256XX_POLL_INTERVAL_MS));
 }
 
 static enum power_supply_property bq256xx_power_supply_props[] = {
@@ -1584,6 +1629,11 @@ static int bq256xx_hw_init(struct bq256xx_device *bq)
 	if (ret)
 		return ret;
 
+	ret = bq->chip_info->bq256xx_get_iindpm(bq);
+	if (ret < 0)
+		return ret;
+	bq->init_data.iindpm = ret;
+
 	ret = bq->chip_info->bq256xx_set_ichg(bq,
 				bq->chip_info->bq256xx_def_ichg);
 	if (ret)
@@ -1729,7 +1779,17 @@ static int bq256xx_probe(struct i2c_client *client)
 		return ret;
 	}
 
-	return ret;
+	if (!client->irq) {
+		ret = devm_delayed_work_autocancel(dev, &bq->poll_work,
+						   bq256xx_poll_work);
+		if (ret)
+			return ret;
+
+		queue_delayed_work(system_freezable_power_efficient_wq,
+				   &bq->poll_work, 0);
+	}
+
+	return 0;
 }
 
 static const struct i2c_device_id bq256xx_i2c_ids[] = {
