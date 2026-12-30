@@ -208,6 +208,18 @@
 	vcn33-wifi-supply = <&mt6357_vcn33_wifi_reg>;
 };
 
+/*
+ * The bootloader leaves vcore at 0.8 V and nothing changes it. All the speed
+ * bins of the vendor kernel can run at 450 MHz with this voltage.
+ */
+&gpu {
+	assigned-clocks = <&topckgen CLK_TOP_MFG_SEL>,
+			  <&apmixed CLK_APMIXED_MFGPLL>;
+	assigned-clock-parents = <&topckgen CLK_TOP_MFGPLL>;
+	assigned-clock-rates = <0>, <450000000>;
+	status = "okay";
+};
+
 &usb2 {
 	status = "okay";
 

@@ -441,6 +441,7 @@
 
 						clocks = <&topckgen CLK_TOP_MFG_SEL>;
 						clock-names = "mfg";
+						mediatek,infracfg = <&infracfg>;
 
 						power-domain@MT6765_POWER_DOMAIN_MFG_CORE0 {
 							reg = <MT6765_POWER_DOMAIN_MFG_CORE0>;
@@ -1004,6 +1005,16 @@
 				clock-names = "ref", "da_ref";
 				#phy-cells = <1>;
 			};
+		};
+
+		gpu: gpu@13000000 {
+			compatible = "mediatek,mt6765-gpu", "img,img-rogue";
+			reg = <0 0x13000000 0 0x80000>;
+			interrupts = <GIC_SPI 259 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&topckgen CLK_TOP_MFG_SEL>;
+			clock-names = "core";
+			power-domains = <&spm MT6765_POWER_DOMAIN_MFG_CORE0>;
+			status = "disabled";
 		};
 
 		mmsys: clock-controller@14000000 {
