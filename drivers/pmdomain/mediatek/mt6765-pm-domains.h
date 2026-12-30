@@ -80,6 +80,16 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6765[] = {
 		.pwr_sta2nd_offs = MT6765_PWR_STATUS_2ND,
 		.sram_pdn_bits = GENMASK(8, 8),
 		.sram_pdn_ack_bits = GENMASK(12, 12),
+		.bp_cfg = {
+			BUS_PROT_WR_IGN(INFRA, BIT(25),
+					MT6765_TOPAXI_PROT_SET,
+					MT6765_TOPAXI_PROT_CLR,
+					MT6765_TOPAXI_PROT_STA1),
+			BUS_PROT_WR_IGN(INFRA, BIT(21) | BIT(22),
+					MT6765_TOPAXI_PROT_SET,
+					MT6765_TOPAXI_PROT_CLR,
+					MT6765_TOPAXI_PROT_STA1),
+		},
 	},
 	[MT6765_POWER_DOMAIN_ISP] = {
 		.name = "isp",
