@@ -6,8 +6,10 @@
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/component.h>
+#include <linux/interrupt.h>
 #include <linux/iopoll.h>
 #include <linux/irq.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/phy/phy.h>
@@ -222,6 +224,9 @@ struct mtk_dsi {
 	bool enabled;
 	bool lanes_ready;
 	u32 irq_data;
+	int irq;
+	/* Serializes host transfers against each other and power/mode changes */
+	struct mutex lock;
 	wait_queue_head_t irq_wait_queue;
 	const struct mtk_dsi_driver_data *driver_data;
 };
@@ -688,7 +693,7 @@ static void mtk_dsi_lane_ready(struct mtk_dsi *dsi)
 	}
 }
 
-static int mtk_dsi_poweron(struct mtk_dsi *dsi)
+static int mtk_dsi_poweron_locked(struct mtk_dsi *dsi)
 {
 	struct device *dev = dsi->host.dev;
 	int ret;
@@ -707,13 +712,20 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	dsi->data_rate = DIV_ROUND_UP_ULL(dsi->vm.pixelclock * bit_per_pixel,
 					  dsi->lanes);
 
+	dev_dbg(dev, "DSI data rate: %u bps, lanes: %u, bpp: %u\n",
+		dsi->data_rate, dsi->lanes, bit_per_pixel);
+
 	ret = clk_set_rate(dsi->hs_clk, dsi->data_rate);
 	if (ret < 0) {
 		dev_err(dev, "Failed to set data rate: %d\n", ret);
 		goto err_refcount;
 	}
 
-	phy_power_on(dsi->phy);
+	ret = phy_power_on(dsi->phy);
+	if (ret < 0) {
+		dev_err(dev, "Failed to power on DSI PHY: %d\n", ret);
+		goto err_refcount;
+	}
 
 	ret = clk_prepare_enable(dsi->engine_clk);
 	if (ret < 0) {
@@ -739,7 +751,10 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	mtk_dsi_ps_control(dsi, true);
 	mtk_dsi_set_vm_cmd(dsi);
 	mtk_dsi_config_vdo_timing(dsi);
+	/* Drop whatever the bootloader left pending before unmasking */
+	writel(0, dsi->regs + DSI_INTSTA);
 	mtk_dsi_set_interrupt_enable(dsi);
+	enable_irq(dsi->irq);
 	mtk_dsi_lane_ready(dsi);
 	mtk_dsi_clk_hs_mode(dsi, 1);
 
@@ -753,8 +768,17 @@ err_refcount:
 	return ret;
 }
 
+static int mtk_dsi_poweron(struct mtk_dsi *dsi)
+{
+	guard(mutex)(&dsi->lock);
+
+	return mtk_dsi_poweron_locked(dsi);
+}
+
 static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
 {
+	guard(mutex)(&dsi->lock);
+
 	if (WARN_ON(dsi->refcount == 0))
 		return;
 
@@ -777,6 +801,8 @@ static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
 	/* set the lane number as 0 to pull down mipi */
 	writel(0, dsi->regs + DSI_TXRX_CTRL);
 
+	/* The handler touches registers, so stop it before the clocks go */
+	disable_irq(dsi->irq);
 	mtk_dsi_disable(dsi);
 
 	clk_disable_unprepare(dsi->engine_clk);
@@ -789,6 +815,8 @@ static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
 
 static void mtk_output_dsi_enable(struct mtk_dsi *dsi)
 {
+	guard(mutex)(&dsi->lock);
+
 	if (dsi->enabled)
 		return;
 
@@ -1127,6 +1155,12 @@ static ssize_t mtk_dsi_host_transfer(struct mipi_dsi_host *host,
 	u32 dsi_mode;
 	int ret, i;
 
+	guard(mutex)(&dsi->lock);
+
+	/* Registers are only accessible while the host is powered */
+	if (!dsi->refcount)
+		return -ENODEV;
+
 	dsi_mode = readl(dsi->regs + DSI_MODE_CTRL);
 	if (dsi_mode & MODE) {
 		mtk_dsi_stop(dsi);
@@ -1196,7 +1230,6 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 {
 	struct mtk_dsi *dsi;
 	struct device *dev = &pdev->dev;
-	int irq_num;
 	int ret;
 
 	dsi = devm_drm_bridge_alloc(dev, struct mtk_dsi, bridge,
@@ -1229,30 +1262,36 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 	if (IS_ERR(dsi->phy))
 		return dev_err_probe(dev, PTR_ERR(dsi->phy), "Failed to get MIPI-DPHY\n");
 
-	irq_num = platform_get_irq(pdev, 0);
-	if (irq_num < 0)
-		return irq_num;
+	dsi->irq = platform_get_irq(pdev, 0);
+	if (dsi->irq < 0)
+		return dsi->irq;
 
 	dsi->host.ops = &mtk_dsi_ops;
 	dsi->host.dev = dev;
+	dsi->bridge.of_node = dev->of_node;
+	dsi->bridge.type = DRM_MODE_CONNECTOR_DSI;
 
 	init_waitqueue_head(&dsi->irq_wait_queue);
+	ret = devm_mutex_init(dev, &dsi->lock);
+	if (ret)
+		return ret;
 
 	platform_set_drvdata(pdev, dsi);
 
+	/* Enabled in mtk_dsi_poweron(), once the registers are accessible */
+	ret = devm_request_irq(dev, dsi->irq, mtk_dsi_irq, IRQF_NO_AUTOEN,
+			       dev_name(dev), dsi);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to request DSI irq\n");
+
+	/*
+	 * Must come last: if the panel driver is already available, this
+	 * attaches it, binds the DRM device and lights up the panel before
+	 * returning, which needs the interrupt handler and the bridge data.
+	 */
 	ret = mipi_dsi_host_register(&dsi->host);
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "Failed to register DSI host\n");
-
-	ret = devm_request_irq(&pdev->dev, irq_num, mtk_dsi_irq,
-			       IRQF_TRIGGER_NONE, dev_name(&pdev->dev), dsi);
-	if (ret) {
-		mipi_dsi_host_unregister(&dsi->host);
-		return dev_err_probe(&pdev->dev, ret, "Failed to request DSI irq\n");
-	}
-
-	dsi->bridge.of_node = dev->of_node;
-	dsi->bridge.type = DRM_MODE_CONNECTOR_DSI;
 
 	return 0;
 }
