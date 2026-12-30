@@ -13,6 +13,13 @@
 #define MT6765_PWR_STATUS 0x180
 #define MT6765_PWR_STATUS_2ND 0x184
 
+#define MT6765_TOPAXI_PROT_STA1		0x228
+#define MT6765_TOPAXI_PROT_1_STA1	0x258
+#define MT6765_TOPAXI_PROT_SET		0x2a0
+#define MT6765_TOPAXI_PROT_CLR		0x2a4
+#define MT6765_TOPAXI_PROT_1_SET	0x2a8
+#define MT6765_TOPAXI_PROT_1_CLR	0x2ac
+
 static const struct scpsys_domain_data scpsys_domain_data_mt6765[] = {
 	[MT6765_POWER_DOMAIN_MD1] = {
 		.name = "md1",
@@ -31,6 +38,20 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6765[] = {
 		.pwr_sta2nd_offs = MT6765_PWR_STATUS_2ND,
 		.sram_pdn_bits = 0,
 		.sram_pdn_ack_bits = 0,
+		.bp_cfg = {
+			BUS_PROT_WR_IGN(INFRA, BIT(13),
+					MT6765_TOPAXI_PROT_SET,
+					MT6765_TOPAXI_PROT_CLR,
+					MT6765_TOPAXI_PROT_STA1),
+			BUS_PROT_WR_IGN(INFRA, BIT(18),
+					MT6765_TOPAXI_PROT_1_SET,
+					MT6765_TOPAXI_PROT_1_CLR,
+					MT6765_TOPAXI_PROT_1_STA1),
+			BUS_PROT_WR_IGN(INFRA, BIT(14) | BIT(16),
+					MT6765_TOPAXI_PROT_SET,
+					MT6765_TOPAXI_PROT_CLR,
+					MT6765_TOPAXI_PROT_STA1),
+		},
 		.caps = MTK_SCPD_KEEP_DEFAULT_OFF,
 	},
 	[MT6765_POWER_DOMAIN_DPY] = {

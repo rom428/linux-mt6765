@@ -366,6 +366,7 @@
 
 				power-domain@MT6765_POWER_DOMAIN_CONN {
 					reg = <MT6765_POWER_DOMAIN_CONN>;
+					mediatek,infracfg = <&infracfg>;
 					#power-domain-cells = <0>;
 				};
 
