@@ -143,6 +143,14 @@ struct mt7615_vif {
 	struct mt76_vif_link mt76; /* must be first */
 	struct mt7615_sta sta;
 	bool sta_added;
+
+	/* Only for the MT6765 */
+	struct ieee80211_tx_queue_params queue_params[IEEE80211_NUM_ACS];
+	bool connected;
+	bool pm_connected;
+	bool chan_requested;
+	u8 chan_token;
+	u8 group_keys;
 };
 
 struct mib_stats {
@@ -255,6 +263,8 @@ struct mt7615_dev {
 	const struct mt7615_mcu_ops *mcu_ops;
 	struct regmap *infracfg;
 	struct mt6765_consys *consys;
+	struct sk_buff_head ba_event_list;
+	struct work_struct ba_work;
 	int (*load_firmware)(struct mt7615_dev *dev);
 	const u32 *reg_map;
 
@@ -354,6 +364,7 @@ mt7615_ext_phy(struct mt7615_dev *dev)
 extern struct ieee80211_rate mt7615_rates[12];
 extern const struct ieee80211_ops mt7615_ops;
 extern const struct ieee80211_ops mt6765_ops;
+extern const struct mt76_driver_ops mt6765_drv_ops;
 extern const u32 mt7615e_reg_map[__MT_BASE_MAX];
 extern const u32 mt7663e_reg_map[__MT_BASE_MAX];
 extern const u32 mt6765_reg_map[__MT_BASE_MAX];
@@ -395,6 +406,7 @@ static inline int mt6765_wmac_register(struct mt7615_dev *dev)
 int mt7615_thermal_init(struct mt7615_dev *dev);
 int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
 		      int irq, const u32 *map);
+void mt7615_rx_poll_complete(struct mt76_dev *mdev, enum mt76_rxq_id q);
 u32 mt7615_reg_map(struct mt7615_dev *dev, u32 addr);
 
 u32 mt7615_reg_map(struct mt7615_dev *dev, u32 addr);

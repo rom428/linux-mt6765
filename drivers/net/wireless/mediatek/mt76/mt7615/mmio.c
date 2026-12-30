@@ -91,8 +91,7 @@ const u32 mt6765_reg_map[] = {
 	[MT_TOP_MISC_BASE]	= 0xc0000,
 };
 
-static void
-mt7615_rx_poll_complete(struct mt76_dev *mdev, enum mt76_rxq_id q)
+void mt7615_rx_poll_complete(struct mt76_dev *mdev, enum mt76_rxq_id q)
 {
 	mt76_connac_irq_enable(mdev, MT_INT_RX_DONE(q));
 }
@@ -212,6 +211,7 @@ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
 		.update_survey = mt7615_update_channel,
 		.set_channel = mt7615_set_channel,
 	};
+	const struct mt76_driver_ops *mt76_ops = &drv_ops;
 	const struct ieee80211_ops *hw_ops = &mt7615_ops;
 	struct mt76_bus_ops *bus_ops;
 	struct ieee80211_ops *ops;
@@ -219,14 +219,16 @@ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
 	struct mt76_dev *mdev;
 	int ret;
 
-	if (IS_ENABLED(CONFIG_MT6765_WMAC) && map == mt6765_reg_map)
+	if (IS_ENABLED(CONFIG_MT6765_WMAC) && map == mt6765_reg_map) {
+		mt76_ops = &mt6765_drv_ops;
 		hw_ops = &mt6765_ops;
+	}
 
 	ops = devm_kmemdup(pdev, hw_ops, sizeof(*hw_ops), GFP_KERNEL);
 	if (!ops)
 		return -ENOMEM;
 
-	mdev = mt76_alloc_device(pdev, sizeof(*dev), ops, &drv_ops);
+	mdev = mt76_alloc_device(pdev, sizeof(*dev), ops, mt76_ops);
 	if (!mdev)
 		return -ENOMEM;
 

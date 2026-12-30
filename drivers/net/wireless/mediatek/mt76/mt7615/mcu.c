@@ -540,6 +540,20 @@ mt7615_mcu_bss_event(struct mt7615_dev *dev, struct sk_buff *skb)
 		ieee80211_wake_queues(mphy->hw);
 }
 
+/* Only for the MT6765, whose firmware answers the block ack requests */
+static void
+mt7615_mcu_ba_event(struct mt7615_dev *dev, struct sk_buff *skb)
+{
+	/* mt6765_stop() relies on this to get rid of late events */
+	if (!test_bit(MT76_STATE_RUNNING, &dev->mphy.state)) {
+		dev_kfree_skb(skb);
+		return;
+	}
+
+	skb_queue_tail(&dev->ba_event_list, skb);
+	queue_work(dev->mt76.wq, &dev->ba_work);
+}
+
 static void
 mt7615_mcu_rx_unsolicited_event(struct mt7615_dev *dev, struct sk_buff *skb)
 {
@@ -562,6 +576,12 @@ mt7615_mcu_rx_unsolicited_event(struct mt7615_dev *dev, struct sk_buff *skb)
 	case MCU_EVENT_BSS_ABSENCE:
 		mt7615_mcu_bss_event(dev, skb);
 		break;
+	case MCU_EVENT_RX_ADDBA:
+	case MCU_EVENT_RX_DELBA:
+		if (!is_mt6765(&dev->mt76))
+			break;
+		mt7615_mcu_ba_event(dev, skb);
+		return;
 	case MCU_EVENT_COREDUMP:
 		mt76_connac_mcu_coredump_event(&dev->mt76, skb,
 					       &dev->coredump);
@@ -586,6 +606,8 @@ void mt7615_mcu_rx_event(struct mt7615_dev *dev, struct sk_buff *skb)
 	    rxd->eid == MCU_EVENT_SCAN_DONE ||
 	    rxd->eid == MCU_EVENT_COREDUMP ||
 	    rxd->eid == MCU_EVENT_ROC ||
+	    (is_mt6765(&dev->mt76) && (rxd->eid == MCU_EVENT_RX_ADDBA ||
+				       rxd->eid == MCU_EVENT_RX_DELBA)) ||
 	    !rxd->seq)
 		mt7615_mcu_rx_unsolicited_event(dev, skb);
 	else

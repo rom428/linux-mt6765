@@ -94,8 +94,9 @@ static struct mt76_wcid *mt7615_rx_get_wcid(struct mt7615_dev *dev,
 	if (unicast || !wcid)
 		return wcid;
 
+	/* The group keys of the MT6765 have entries that point to the vif */
 	if (!wcid->sta)
-		return NULL;
+		return is_mt6765(&dev->mt76) ? wcid : NULL;
 
 	sta = container_of(wcid, struct mt7615_sta, wcid);
 	if (!sta->vif)
@@ -1585,9 +1586,12 @@ static void mt7615_mac_tx_free(struct mt7615_dev *dev, void *data, int len)
 			mt7615_mac_tx_free_token(dev, le32_to_cpu(token[i]));
 	}
 
-	rcu_read_lock();
-	mt7615_mac_sta_poll(dev);
-	rcu_read_unlock();
+	/* The layout of the airtime counters is not known on the MT6765 */
+	if (!is_mt6765(&dev->mt76)) {
+		rcu_read_lock();
+		mt7615_mac_sta_poll(dev);
+		rcu_read_unlock();
+	}
 
 	mt76_worker_schedule(&dev->mt76.tx_worker);
 }

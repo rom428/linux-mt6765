@@ -37,7 +37,7 @@ config MT6765_WMAC
 	  This adds support for the built-in WMAC on MT6765 SoC devices,
 	  which supports IEEE 802.11ac with one spatial stream.
 
-	  The driver can only scan for networks so far.
+	  Only the station mode is supported so far.
 
 config MT7663_USB_SDIO_COMMON
 	tristate
