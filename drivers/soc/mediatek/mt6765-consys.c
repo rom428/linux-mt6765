@@ -412,12 +412,23 @@ static int consys_init_radio(struct mt6765_consys *consys)
 	return 0;
 }
 
+/* Copy data to the firmware memory, addr is how the processor sees it */
+static int consys_copy_emi(struct mt6765_consys *consys, u32 addr,
+			   const void *data, size_t len)
+{
+	u32 offset = addr - EMI_MCU_BASE;
+
+	if (len > EMI_SIZE || offset > EMI_SIZE - len)
+		return -EINVAL;
+
+	memcpy(consys->emi + offset, data, len);
+	return 0;
+}
+
 static int consys_load_ram(struct mt6765_consys *consys, const char *name)
 {
 	const struct consys_ram_hdr *hdr;
 	const struct firmware *fw;
-	size_t len;
-	u32 offset;
 	int ret;
 
 	ret = request_firmware(&fw, name, consys->dev);
@@ -429,12 +440,12 @@ static int consys_load_ram(struct mt6765_consys *consys, const char *name)
 	    be16_to_cpu(hdr->hw_version) != FW_HW_VERSION)
 		goto invalid;
 
-	len = fw->size - sizeof(*hdr);
-	offset = (le32_to_cpu(hdr->addr) & ~0xff) - EMI_MCU_BASE;
-	if (len > EMI_SIZE || offset > EMI_SIZE - len)
+	ret = consys_copy_emi(consys, le32_to_cpu(hdr->addr) & ~0xff,
+			      fw->data + sizeof(*hdr),
+			      fw->size - sizeof(*hdr));
+	if (ret)
 		goto invalid;
 
-	memcpy(consys->emi + offset, fw->data + sizeof(*hdr), len);
 	release_firmware(fw);
 	return 0;
 
@@ -641,6 +652,33 @@ void mt6765_consys_power_off(struct mt6765_consys *consys)
 		consys_hw_off(consys);
 }
 EXPORT_SYMBOL_GPL(mt6765_consys_power_off);
+
+/**
+ * mt6765_consys_load_emi - load a part of a firmware to the shared memory
+ * @consys: handle from mt6765_consys_get(), powered on by the caller
+ * @addr: destination, in the address space of the CONSYS processor
+ * @data: data to copy
+ * @len: number of bytes
+ *
+ * Return: 0 or -EINVAL if the destination is not in the firmware memory.
+ */
+int mt6765_consys_load_emi(struct mt6765_consys *consys, u32 addr,
+			   const void *data, size_t len)
+{
+	int ret;
+
+	guard(mutex)(&consys->lock);
+
+	if (WARN_ON(!consys->users))
+		return -EINVAL;
+
+	ret = consys_copy_emi(consys, addr, data, len);
+	/* The caller tells the processor next that the data is there */
+	wmb();
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mt6765_consys_load_emi);
 
 /**
  * mt6765_consys_get - look up the CONSYS for the driver of a function
