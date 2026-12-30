@@ -5,6 +5,20 @@
 menu "MediaTek SoC drivers"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
 
+config MT6765_CONSYS
+	tristate "MediaTek MT6765 connectivity subsystem"
+	depends on MFD_SYSCON
+	depends on OF_RESERVED_MEM
+	depends on PM_GENERIC_DOMAINS_OF
+	depends on REGULATOR
+	depends on RESET_CONTROLLER
+	select FW_LOADER
+	help
+	  Say yes here to add support for the subsystem of the MT6765 SoC
+	  which holds its Wi-Fi and Bluetooth functions. This driver powers
+	  it and loads its common firmware, the functions have drivers of
+	  their own.
+
 config MTK_CMDQ
 	tristate "MediaTek CMDQ Support"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
