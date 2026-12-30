@@ -610,5 +610,10 @@ phy-supply = <&mt6357_vusb33_fixed_reg>;
 		input-voltage-limit-microvolt = <4600000>;
 	};
 };
+
+&wifi {
+	status = "okay";
+};
+
 #include "dandelion-toque.dtsi"
 #include "dandelion-tela.dtsi"

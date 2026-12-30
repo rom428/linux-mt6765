@@ -1194,6 +1194,14 @@
 			status = "disabled";
 		};
 
+		wifi: wifi@18000000 {
+			compatible = "mediatek,mt6765-wmac";
+			reg = <0 0x18000000 0 0x100000>;
+			interrupts = <GIC_SPI 268 IRQ_TYPE_LEVEL_LOW>;
+			mediatek,consys = <&consys>;
+			status = "disabled";
+		};
+
 		consys: connectivity@18002000 {
 			compatible = "mediatek,mt6765-consys";
 			reg = <0 0x18002000 0 0x1000>,
