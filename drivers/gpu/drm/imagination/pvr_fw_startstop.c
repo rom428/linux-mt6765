@@ -90,6 +90,10 @@ rogue_slc_init(struct pvr_device *pvr_dev)
 
 	pvr_cr_write32(pvr_dev, ROGUE_CR_SLC_CTRL_MISC, reg_val);
 
+	if (pvr_dev->device_data->slc_bypass)
+		pvr_cr_write64(pvr_dev, ROGUE_CR_SLC_CTRL_BYPASS,
+			       ROGUE_CR_SLC_CTRL_BYPASS_ALL_EN);
+
 	return 0;
 }
 

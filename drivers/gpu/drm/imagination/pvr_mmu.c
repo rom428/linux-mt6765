@@ -2578,6 +2578,7 @@ err_destroy_pages:
 int pvr_mmu_map(struct pvr_mmu_op_context *op_ctx, u64 size, u64 flags,
 		u64 device_addr)
 {
+	struct pvr_device *pvr_dev = op_ctx->mmu_ctx->pvr_dev;
 	struct pvr_page_table_ptr ptr_copy;
 	struct pvr_page_flags_raw flags_raw;
 	struct scatterlist *sgl;
@@ -2598,7 +2599,8 @@ int pvr_mmu_map(struct pvr_mmu_op_context *op_ctx, u64 size, u64 flags,
 	memcpy(&ptr_copy, &op_ctx->curr_page, sizeof(ptr_copy));
 
 	flags_raw = pvr_page_flags_raw_create(false, false,
-					      flags & DRM_PVR_BO_BYPASS_DEVICE_CACHE,
+					      (flags & DRM_PVR_BO_BYPASS_DEVICE_CACHE) ||
+					      pvr_dev->device_data->slc_bypass,
 					      flags & DRM_PVR_BO_PM_FW_PROTECT);
 
 	/* Map scatter gather table */

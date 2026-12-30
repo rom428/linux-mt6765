@@ -65,9 +65,11 @@ struct pvr_fw_version {
 /**
  * struct pvr_device_data - Platform specific data associated with a compatible string.
  * @pwr_ops: Pointer to a structure with platform-specific power functions.
+ * @slc_bypass: The system level cache of the GPU must not be used.
  */
 struct pvr_device_data {
 	const struct pvr_power_sequence_ops *pwr_ops;
+	bool slc_bypass;
 };
 
 /**

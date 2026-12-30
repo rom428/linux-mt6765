@@ -1484,11 +1484,20 @@ static const struct pvr_device_data pvr_device_data_manual = {
 	.pwr_ops = &pvr_power_sequence_ops_manual,
 };
 
+static const struct pvr_device_data pvr_device_data_mt6765 = {
+	.pwr_ops = &pvr_power_sequence_ops_manual,
+	.slc_bypass = true,
+};
+
 static const struct pvr_device_data pvr_device_data_pwrseq = {
 	.pwr_ops = &pvr_power_sequence_ops_pwrseq,
 };
 
 static const struct of_device_id dt_match[] = {
+	{
+		.compatible = "mediatek,mt6765-gpu",
+		.data = &pvr_device_data_mt6765,
+	},
 	{
 		.compatible = "thead,th1520-gpu",
 		.data = &pvr_device_data_pwrseq,
