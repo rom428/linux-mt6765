@@ -250,6 +250,18 @@
 	};
 };
 
+/* Volume buttons, each one pulls its column to the ground */
+&keypad {
+	linux,keymap = <MATRIX_KEY(0, 0, KEY_VOLUMEUP)
+			MATRIX_KEY(0, 1, KEY_VOLUMEDOWN)>;
+	keypad,num-rows = <1>;
+	keypad,num-columns = <2>;
+	debounce-delay-ms = <32>;
+	pinctrl-0 = <&keypad_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+};
+
 &mt6357_pmic {
 	interrupt-controller;
 	interrupt-parent = <&pio>;
@@ -334,11 +346,11 @@
 		};
 	};
 
-	gpio_keys: gpio-keys-pins {
+	keypad_pins: keypad-pins {
 		pins {
-			pinmux = <PINMUX_GPIO93__FUNC_KPCOL0>;
-			bias-pull-up;
-			input-enable;
+			pinmux = <PINMUX_GPIO93__FUNC_KPCOL0>,
+				 <PINMUX_GPIO94__FUNC_KPCOL1>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_10>;
 		};
 	};
 
