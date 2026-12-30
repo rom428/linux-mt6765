@@ -143,6 +143,9 @@ int pvr_mmu_flush_exec(struct pvr_device *pvr_dev, bool wait)
 	if (!cmd_mmu_cache_data->cache_flags)
 		goto err_drm_dev_exit;
 
+	/* The tables of all the levels may be new. */
+	cmd_mmu_cache_data->cache_flags |= PVR_MMU_SYNC_LEVEL_2_FLAGS;
+
 	cmd_mmu_cache.cmd_type = ROGUE_FWIF_KCCB_CMD_MMUCACHE;
 
 	pvr_fw_object_get_fw_addr(pvr_dev->fw_dev.mem.mmucache_sync_obj,

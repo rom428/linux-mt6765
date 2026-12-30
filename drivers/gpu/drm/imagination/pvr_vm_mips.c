@@ -196,6 +196,8 @@ pvr_vm_mips_map(struct pvr_device *pvr_dev, struct pvr_fw_object *fw_obj)
 		WRITE_ONCE(mips_data->pt[pfn], pte);
 	}
 
+	/* The GPU must see the page table before the flush. */
+	wmb();
 	pvr_mmu_flush_request_all(pvr_dev);
 
 	return 0;
@@ -204,6 +206,8 @@ err_unmap_pages:
 	while (--pfn >= start_pfn)
 		WRITE_ONCE(mips_data->pt[pfn], 0);
 
+	/* The GPU must see the page table before the flush. */
+	wmb();
 	pvr_mmu_flush_request_all(pvr_dev);
 	WARN_ON(pvr_mmu_flush_exec(pvr_dev, true));
 
@@ -232,6 +236,8 @@ pvr_vm_mips_unmap(struct pvr_device *pvr_dev, struct pvr_fw_object *fw_obj)
 	for (u32 pfn = start_pfn; pfn < end_pfn; pfn++)
 		WRITE_ONCE(mips_data->pt[pfn], 0);
 
+	/* The GPU must see the page table before the flush. */
+	wmb();
 	pvr_mmu_flush_request_all(pvr_dev);
 	WARN_ON(pvr_mmu_flush_exec(pvr_dev, true));
 }

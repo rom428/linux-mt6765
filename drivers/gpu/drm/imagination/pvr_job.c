@@ -736,7 +736,7 @@ pvr_submit_jobs(struct pvr_device *pvr_dev, struct pvr_file *pvr_file,
 	 * Flush MMU if needed - this has been deferred until now to avoid
 	 * overuse of this expensive operation.
 	 */
-	err = pvr_mmu_flush_exec(pvr_dev, false);
+	err = pvr_mmu_flush_exec(pvr_dev, true);
 	if (err)
 		goto out_job_data_cleanup;
 
