@@ -1746,12 +1746,13 @@ int mt76_connac_mcu_hw_scan(struct mt76_phy *phy, struct ieee80211_vif *vif,
 	struct mt76_dev *mdev = phy->dev;
 	struct mt76_connac_mcu_scan_channel *chan;
 	struct mt76_connac_hw_scan_req *req;
+	int pad = is_mt6765(mdev) ? 2 : 0;
 	struct sk_buff *skb;
 
 	if (test_bit(MT76_HW_SCANNING, &phy->state))
 		return -EBUSY;
 
-	skb = mt76_mcu_msg_alloc(mdev, NULL, sizeof(*req));
+	skb = mt76_mcu_msg_alloc(mdev, NULL, sizeof(*req) + pad);
 	if (!skb)
 		return -ENOMEM;
 
@@ -1830,6 +1831,17 @@ int mt76_connac_mcu_hw_scan(struct mt76_phy *phy, struct ieee80211_vif *vif,
 		get_random_mask_addr(req->random_mac, sreq->mac_addr,
 				     sreq->mac_addr_mask);
 		req->scan_func |= SCAN_FUNC_RANDOM_MAC;
+	}
+
+	/* The firmware of the MT6765 aligns ext_ssids to 4 bytes */
+	if (pad) {
+		const int offset = offsetof(struct mt76_connac_hw_scan_req,
+					    ext_ssids);
+
+		skb_put_zero(skb, pad);
+		memmove(skb->data + offset + pad, skb->data + offset,
+			sizeof(*req) - offset);
+		memset(skb->data + offset, 0, pad);
 	}
 
 	err = mt76_mcu_skb_send_msg(mdev, skb, MCU_CE_CMD(START_HW_SCAN),
