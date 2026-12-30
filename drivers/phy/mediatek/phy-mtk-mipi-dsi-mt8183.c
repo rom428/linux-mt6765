@@ -29,6 +29,12 @@
 #define MIPITX_PLL_CON4		0x003c
 #define RG_DSI_PLL_IBIAS		GENMASK(11, 10)
 
+#define MIPITX_SW_CTRL_CON4	0x0060
+#define MIPI_TX_SW_ANA_CK_EN		BIT(8)
+
+/* Upper half of LANE_CON, as written by the MT6765 Android driver */
+#define MT6765_LANE_CON_HI	0x3fff0000
+
 #define MIPITX_D2P_RTCODE	0x0100
 #define MIPITX_D2_SW_CTL_EN	0x0144
 #define MIPITX_D0_SW_CTL_EN	0x0244
@@ -72,7 +78,19 @@ static int mtk_mipi_tx_pll_enable(struct clk_hw *hw)
 		return -EINVAL;
 	}
 
-	mtk_phy_clear_bits(base + MIPITX_PLL_CON4, RG_DSI_PLL_IBIAS);
+	writel(0x00ff12e0, base + MIPITX_PLL_CON4);
+
+	/* Bandgap and lanes must be set up before the PLL (Android order) */
+	writel(MT6765_LANE_CON_HI | RG_DSI_PAD_TIEL_SEL | RG_DSI_BG_CORE_EN,
+	       base + MIPITX_LANE_CON);
+	udelay(500);
+	writel(MT6765_LANE_CON_HI | RG_DSI_BG_CORE_EN, base + MIPITX_LANE_CON);
+
+	mtk_phy_clear_bits(base + MIPITX_D0_SW_CTL_EN, DSI_SW_CTL_EN);
+	mtk_phy_clear_bits(base + MIPITX_D1_SW_CTL_EN, DSI_SW_CTL_EN);
+	mtk_phy_clear_bits(base + MIPITX_D2_SW_CTL_EN, DSI_SW_CTL_EN);
+	mtk_phy_clear_bits(base + MIPITX_D3_SW_CTL_EN, DSI_SW_CTL_EN);
+	mtk_phy_clear_bits(base + MIPITX_CK_SW_CTL_EN, DSI_SW_CTL_EN);
 
 	mtk_phy_set_bits(base + MIPITX_PLL_PWR, AD_DSI_PLL_SDM_PWR_ON);
 	mtk_phy_clear_bits(base + MIPITX_PLL_CON1, RG_DSI_PLL_EN);
@@ -82,6 +100,8 @@ static int mtk_mipi_tx_pll_enable(struct clk_hw *hw)
 	writel(pcw, base + MIPITX_PLL_CON0);
 	mtk_phy_update_field(base + MIPITX_PLL_CON1, RG_DSI_PLL_POSDIV, txdiv0);
 	mtk_phy_set_bits(base + MIPITX_PLL_CON1, RG_DSI_PLL_EN);
+	udelay(50);
+	mtk_phy_set_bits(base + MIPITX_SW_CTRL_CON4, MIPI_TX_SW_ANA_CK_EN);
 
 	return 0;
 }
@@ -92,6 +112,7 @@ static void mtk_mipi_tx_pll_disable(struct clk_hw *hw)
 	void __iomem *base = mipi_tx->regs;
 
 	mtk_phy_clear_bits(base + MIPITX_PLL_CON1, RG_DSI_PLL_EN);
+	mtk_phy_clear_bits(base + MIPITX_SW_CTRL_CON4, MIPI_TX_SW_ANA_CK_EN);
 
 	mtk_phy_set_bits(base + MIPITX_PLL_PWR, AD_DSI_PLL_SDM_ISO_EN);
 	mtk_phy_clear_bits(base + MIPITX_PLL_PWR, AD_DSI_PLL_SDM_PWR_ON);
@@ -136,18 +157,6 @@ static void mtk_mipi_tx_power_on_signal(struct phy *phy)
 	struct mtk_mipi_tx *mipi_tx = phy_get_drvdata(phy);
 	void __iomem *base = mipi_tx->regs;
 
-	/* BG_LPF_EN / BG_CORE_EN */
-	writel(RG_DSI_PAD_TIEL_SEL | RG_DSI_BG_CORE_EN, base + MIPITX_LANE_CON);
-	usleep_range(30, 100);
-	writel(RG_DSI_BG_CORE_EN | RG_DSI_BG_LPF_EN, base + MIPITX_LANE_CON);
-
-	/* Switch OFF each Lane */
-	mtk_phy_clear_bits(base + MIPITX_D0_SW_CTL_EN, DSI_SW_CTL_EN);
-	mtk_phy_clear_bits(base + MIPITX_D1_SW_CTL_EN, DSI_SW_CTL_EN);
-	mtk_phy_clear_bits(base + MIPITX_D2_SW_CTL_EN, DSI_SW_CTL_EN);
-	mtk_phy_clear_bits(base + MIPITX_D3_SW_CTL_EN, DSI_SW_CTL_EN);
-	mtk_phy_clear_bits(base + MIPITX_CK_SW_CTL_EN, DSI_SW_CTL_EN);
-
 	mtk_phy_update_field(base + MIPITX_VOLTAGE_SEL, RG_DSI_HSTX_LDO_REF_SEL,
 			     (mipi_tx->mipitx_drive - 3000) / 200);
 
@@ -168,8 +177,9 @@ static void mtk_mipi_tx_power_off_signal(struct phy *phy)
 	mtk_phy_set_bits(base + MIPITX_D3_SW_CTL_EN, DSI_SW_CTL_EN);
 	mtk_phy_set_bits(base + MIPITX_CK_SW_CTL_EN, DSI_SW_CTL_EN);
 
-	writel(RG_DSI_PAD_TIEL_SEL | RG_DSI_BG_CORE_EN, base + MIPITX_LANE_CON);
-	writel(RG_DSI_PAD_TIEL_SEL, base + MIPITX_LANE_CON);
+	writel(MT6765_LANE_CON_HI | RG_DSI_PAD_TIEL_SEL | RG_DSI_BG_CORE_EN,
+	       base + MIPITX_LANE_CON);
+	writel(MT6765_LANE_CON_HI | RG_DSI_PAD_TIEL_SEL, base + MIPITX_LANE_CON);
 }
 
 const struct mtk_mipitx_data mt8183_mipitx_data = {
