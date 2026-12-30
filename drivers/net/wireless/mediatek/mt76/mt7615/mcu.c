@@ -455,6 +455,13 @@ mt7615_mcu_scan_event(struct mt7615_dev *dev, struct sk_buff *skb)
 	else
 		mphy = &dev->mt76.phy;
 
+	/* mt6765_stop() relies on this to get rid of late events */
+	if (is_mt6765(&dev->mt76) &&
+	    !test_bit(MT76_STATE_RUNNING, &mphy->state)) {
+		dev_kfree_skb(skb);
+		return;
+	}
+
 	phy = mphy->priv;
 
 	spin_lock_bh(&dev->mt76.lock);

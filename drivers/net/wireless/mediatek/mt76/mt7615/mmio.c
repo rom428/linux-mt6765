@@ -212,13 +212,17 @@ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
 		.update_survey = mt7615_update_channel,
 		.set_channel = mt7615_set_channel,
 	};
+	const struct ieee80211_ops *hw_ops = &mt7615_ops;
 	struct mt76_bus_ops *bus_ops;
 	struct ieee80211_ops *ops;
 	struct mt7615_dev *dev;
 	struct mt76_dev *mdev;
 	int ret;
 
-	ops = devm_kmemdup(pdev, &mt7615_ops, sizeof(mt7615_ops), GFP_KERNEL);
+	if (IS_ENABLED(CONFIG_MT6765_WMAC) && map == mt6765_reg_map)
+		hw_ops = &mt6765_ops;
+
+	ops = devm_kmemdup(pdev, hw_ops, sizeof(*hw_ops), GFP_KERNEL);
 	if (!ops)
 		return -ENOMEM;
 

@@ -353,6 +353,7 @@ mt7615_ext_phy(struct mt7615_dev *dev)
 
 extern struct ieee80211_rate mt7615_rates[12];
 extern const struct ieee80211_ops mt7615_ops;
+extern const struct ieee80211_ops mt6765_ops;
 extern const u32 mt7615e_reg_map[__MT_BASE_MAX];
 extern const u32 mt7663e_reg_map[__MT_BASE_MAX];
 extern const u32 mt6765_reg_map[__MT_BASE_MAX];
