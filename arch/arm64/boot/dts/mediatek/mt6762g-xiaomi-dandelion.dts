@@ -198,6 +198,17 @@
 	sram-supply = <&mt6357_vsram_proc_reg>;
 };
 
+&consys {
+	status = "okay";
+	memory-region = <&consys_mem>;
+	pinctrl-0 = <&consys_pins>;
+	pinctrl-names = "default";
+	vcn18-supply = <&mt6357_vcn18_reg>;
+	vcn28-supply = <&mt6357_vcn28_reg>;
+	vcn33-bt-supply = <&mt6357_vcn33_bt_reg>;
+	vcn33-wifi-supply = <&mt6357_vcn33_wifi_reg>;
+};
+
 &usb2 {
 	status = "okay";
 
@@ -390,6 +401,21 @@ phy-supply = <&mt6357_vusb33_fixed_reg>;
 };
 
 &pio {
+	/* Connection to the MT6631 radio */
+	consys_pins: consys-pins {
+		pins {
+			pinmux = <PINMUX_GPIO113__FUNC_CONN_TOP_CLK>,
+				 <PINMUX_GPIO114__FUNC_CONN_TOP_DATA>,
+				 <PINMUX_GPIO115__FUNC_CONN_BT_CLK>,
+				 <PINMUX_GPIO116__FUNC_CONN_BT_DATA>,
+				 <PINMUX_GPIO117__FUNC_CONN_WF_CTRL0>,
+				 <PINMUX_GPIO118__FUNC_CONN_WF_CTRL1>,
+				 <PINMUX_GPIO119__FUNC_CONN_WF_CTRL2>,
+				 <PINMUX_GPIO120__FUNC_CONN_WB_PTA>,
+				 <PINMUX_GPIO121__FUNC_CONN_HRST_B>;
+		};
+	};
+
 	gpio_keys: gpio-keys-pins {
 		pins {
 			pinmux = <PINMUX_GPIO93__FUNC_KPCOL0>;
