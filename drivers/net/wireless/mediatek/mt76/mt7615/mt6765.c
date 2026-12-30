@@ -25,6 +25,18 @@
 
 #define FW_STATE_DOWNLOAD	1
 
+/*
+ * The calibration of each unit, optional. It is the file APCFG/APRDEB/WIFI of
+ * the nvdata partition, which has to be copied from there.
+ */
+#define MT6765_NVRAM		"mediatek/mt6765/wifi_nvram.bin"
+#define MT6765_NVRAM_SIZE	2048
+#define MT6765_NVRAM_MAC	4
+#define MT6765_NVRAM_HAS_5GHZ	197
+#define MT6765_NVRAM_USE_5GHZ	240
+/* Elements with a type, a length and the data. The first enables the rest. */
+#define MT6765_NVRAM_ELEMENTS	256
+
 int mt6765_wmac_power_on(struct mt7615_dev *dev)
 {
 	struct device *pdev = dev->mt76.dev;
@@ -184,6 +196,48 @@ static void mt6765_parse_phy_cap(struct mt7615_dev *dev, const u8 *data)
 
 	dev_info(dev->mt76.dev, "HT %u, VHT %u, 5 GHz %u, %u stream(s)\n",
 		 cap->ht, cap->vht, cap->has_5ghz, cap->nss);
+}
+
+/* It works without the NVRAM, but not with the right transmission power */
+static int mt6765_load_nvram(struct mt7615_dev *dev)
+{
+	struct device *pdev = dev->mt76.dev;
+	const struct firmware *fw;
+	const u8 *data;
+	int ret;
+
+	ret = firmware_request_nowarn(&fw, MT6765_NVRAM, pdev);
+	if (ret) {
+		dev_warn(pdev, "No calibration, %s is missing (%d)\n",
+			 MT6765_NVRAM, ret);
+		return 0;
+	}
+
+	data = fw->data;
+	if (fw->size < MT6765_NVRAM_SIZE || data[MT6765_NVRAM_ELEMENTS] ||
+	    data[MT6765_NVRAM_ELEMENTS + 2] != 1) {
+		dev_warn(pdev, "Ignoring the calibration, %s is not valid\n",
+			 MT6765_NVRAM);
+		goto out;
+	}
+
+	ret = mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_NVRAM_SETTINGS),
+				data, MT6765_NVRAM_SIZE, false);
+	if (ret)
+		goto out;
+
+	if (is_valid_ether_addr(data + MT6765_NVRAM_MAC))
+		ether_addr_copy(dev->mphy.macaddr, data + MT6765_NVRAM_MAC);
+
+	/* The chip always has it, but the board may not have the antenna */
+	if (!data[MT6765_NVRAM_HAS_5GHZ] || !data[MT6765_NVRAM_USE_5GHZ])
+		dev->mphy.cap.has_5ghz = false;
+
+	dev_info(pdev, "Calibration loaded, 5 GHz %u\n",
+		 dev->mphy.cap.has_5ghz);
+out:
+	release_firmware(fw);
+	return ret;
 }
 
 static int mt6765_get_nic_capability(struct mt7615_dev *dev)
@@ -1747,10 +1801,11 @@ int mt6765_wmac_register(struct mt7615_dev *dev)
 	ret = mt7615_mcu_init(dev);
 	if (!ret)
 		ret = mt6765_get_nic_capability(dev);
+	if (!ret)
+		ret = mt6765_load_nvram(dev);
 	if (ret)
 		goto err_stop;
 
-	/* TODO: read the address and the calibration from the NVRAM */
 	ret = mt76_eeprom_override(&dev->mphy);
 	if (ret)
 		goto err_stop;
