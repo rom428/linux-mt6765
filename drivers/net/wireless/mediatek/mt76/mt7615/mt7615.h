@@ -254,6 +254,8 @@ struct mt7615_dev {
 	struct ieee80211_ops *ops;
 	const struct mt7615_mcu_ops *mcu_ops;
 	struct regmap *infracfg;
+	struct mt6765_consys *consys;
+	int (*load_firmware)(struct mt7615_dev *dev);
 	const u32 *reg_map;
 
 	struct work_struct mcu_work;
@@ -353,9 +355,11 @@ extern struct ieee80211_rate mt7615_rates[12];
 extern const struct ieee80211_ops mt7615_ops;
 extern const u32 mt7615e_reg_map[__MT_BASE_MAX];
 extern const u32 mt7663e_reg_map[__MT_BASE_MAX];
+extern const u32 mt6765_reg_map[__MT_BASE_MAX];
 extern const u32 mt7663_usb_sdio_reg_map[__MT_BASE_MAX];
 extern struct pci_driver mt7615_pci_driver;
 extern struct platform_driver mt7622_wmac_driver;
+extern struct platform_driver mt6765_wmac_driver;
 extern const struct mt76_testmode_ops mt7615_testmode_ops;
 
 #ifdef CONFIG_MT7622_WMAC
@@ -364,6 +368,26 @@ int mt7622_wmac_init(struct mt7615_dev *dev);
 static inline int mt7622_wmac_init(struct mt7615_dev *dev)
 {
 	return 0;
+}
+#endif
+
+#ifdef CONFIG_MT6765_WMAC
+int mt6765_wmac_power_on(struct mt7615_dev *dev);
+void mt6765_wmac_power_off(struct mt7615_dev *dev);
+int mt6765_wmac_register(struct mt7615_dev *dev);
+#else
+static inline int mt6765_wmac_power_on(struct mt7615_dev *dev)
+{
+	return -EOPNOTSUPP;
+}
+
+static inline void mt6765_wmac_power_off(struct mt7615_dev *dev)
+{
+}
+
+static inline int mt6765_wmac_register(struct mt7615_dev *dev)
+{
+	return -EOPNOTSUPP;
 }
 #endif
 

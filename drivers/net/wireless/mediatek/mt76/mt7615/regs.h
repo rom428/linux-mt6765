@@ -70,6 +70,11 @@ enum mt7615_reg_base {
 #define MT_HIF_RST			MT_HIF(0x100)
 #define MT_HIF_LOGIC_RST_N		BIT(4)
 
+/* MT6765 */
+#define MT_WPDMA_APSRC_ACK		MT_HIF(0x160)
+#define MT_WPDMA_APSRC_ACK_LOCK		BIT(4)
+#define MT_WPDMA_PAUSE_TX		MT_HIF(0x224)
+
 #define MT_PDMA_SLP_PROT		MT_HIF(0x154)
 #define MT_PDMA_AXI_SLPPROT_ENABLE	BIT(0)
 #define MT_PDMA_AXI_SLPPROT_RDY		BIT(16)
@@ -129,7 +134,9 @@ enum mt7615_reg_base {
 #define MT_WPDMA_GLO_CFG_TX_BT_SIZE_BIT21	GENMASK(23, 22)
 #define MT_WPDMA_GLO_CFG_SW_RESET	BIT(24)
 #define MT_WPDMA_GLO_CFG_FIRST_TOKEN_ONLY	BIT(26)
+#define MT_WPDMA_GLO_CFG_ADDR_EXT_EN	BIT(26) /* MT6765 */
 #define MT_WPDMA_GLO_CFG_OMIT_TX_INFO	BIT(28)
+#define MT_WPDMA_GLO_CFG_CLK_GATE_DIS	BIT(30) /* MT6765 */
 
 #define MT_WPDMA_RST_IDX		MT_HIF(0x20c)
 
@@ -158,6 +165,10 @@ enum mt7615_reg_base {
 #define MT_WPDMA_RX_PRE_CFG		MT_HIF(0x520)
 #define MT_WPDMA_ABT_CFG		MT_HIF(0x530)
 #define MT_WPDMA_ABT_CFG1		MT_HIF(0x534)
+
+/* MT6765: upper address bits of the rings */
+#define MT_TX_RING_EXT(_n)		MT_HIF(0x500 + ((_n) << 2))
+#define MT_RX_RING_EXT(_n)		MT_HIF(0x580 + ((_n) << 2))
 
 #define MT_CSR(ofs)			((dev)->reg_map[MT_CSR_BASE] + (ofs))
 #define MT_CONN_HIF_ON_LPCTL		MT_CSR(0x000)
@@ -430,6 +441,7 @@ enum mt7615_reg_base {
 #define MT_TOP_MISC(ofs)		((dev)->reg_map[MT_TOP_MISC_BASE] + (ofs))
 #define MT_CONN_ON_MISC			MT_TOP_MISC(0x1140)
 #define MT_TOP_MISC2_FW_N9_RDY		BIT(2)
+#define MT6765_TOP_MISC2_FW_RDY		GENMASK(2, 1)
 
 #define MT_WTBL_ON_BASE			((dev)->reg_map[MT_WTBL_BASE_ON])
 #define MT_WTBL_ON(_n)			(MT_WTBL_ON_BASE + (_n))

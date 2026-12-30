@@ -252,6 +252,8 @@ static int mt7615_mcu_drv_pmctrl(struct mt7615_dev *dev)
 		mt76_poll(dev, MT_CONN_ON_MISC, MT_CFG_LPCR_HOST_FW_OWN, 0, 3000);
 
 		addr = MT_CONN_HIF_ON_LPCTL;
+	} else if (is_mt6765(mdev)) {
+		addr = MT_CONN_HIF_ON_LPCTL;
 	} else {
 		addr = MT_CFG_LPCR_HOST;
 	}
@@ -1715,6 +1717,9 @@ int mt7615_mcu_init(struct mt7615_dev *dev)
 	case 0x7663:
 		ret = mt7663_load_firmware(dev);
 		break;
+	case 0x6632:
+		ret = dev->load_firmware(dev);
+		break;
 	default:
 		ret = mt7615_load_firmware(dev);
 		break;
@@ -1725,6 +1730,9 @@ int mt7615_mcu_init(struct mt7615_dev *dev)
 	mt76_queue_tx_cleanup(dev, dev->mt76.q_mcu[MT_MCUQ_FWDL], false);
 	dev_dbg(dev->mt76.dev, "Firmware init done\n");
 	set_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
+
+	if (is_mt6765(&dev->mt76))
+		return 0;
 
 	if (dev->dbdc_support) {
 		ret = mt7615_mcu_cal_cache_apply(dev);

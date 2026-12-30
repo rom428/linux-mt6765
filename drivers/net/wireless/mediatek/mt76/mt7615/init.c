@@ -446,9 +446,42 @@ mt7615_cap_dbdc_disable(struct mt7615_dev *dev)
 	mt76_set_stream_caps(&dev->mphy, true);
 }
 
+static u32 mt6765_fixed_reg_map(struct mt7615_dev *dev, u32 addr)
+{
+	static const struct {
+		u32 phys;
+		u32 mapped;
+		u32 size;
+	} map[] = {
+		{ 0x5000a000, 0x06000, 0x01000 }, /* CONN_HIF (DMASHDL) */
+		{ 0x82060000, 0x08000, 0x04000 }, /* WF_UMAC_TOP (PLE) */
+		{ 0x82068000, 0x0c000, 0x02000 }, /* WF_UMAC_TOP (PSE) */
+		{ 0x8206c000, 0x0e000, 0x02000 }, /* WF_UMAC_TOP (PP) */
+		{ 0x82070000, 0x10000, 0x10000 }, /* WF_PHY */
+		{ 0x820f0000, 0x20000, 0x10000 }, /* WF_LMAC_TOP */
+		{ 0x820e0000, 0x30000, 0x10000 }, /* WF_LMAC_TOP (WF_WTBL) */
+		{ 0x81060000, 0xa7000, 0x01000 }, /* CONN_PTA */
+		{ 0x80020000, 0xb0000, 0x10000 }, /* CONN_TOP_MISC_OFF */
+		{ 0x81020000, 0xc0000, 0x10000 }, /* CONN_TOP_MISC_ON */
+	};
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(map); i++)
+		if (addr >= map[i].phys && addr - map[i].phys < map[i].size)
+			return map[i].mapped + addr - map[i].phys;
+
+	dev_err_once(dev->mt76.dev, "unmapped register 0x%08x\n", addr);
+
+	/* the hardware id is read-only */
+	return MT_HW_REV;
+}
+
 u32 mt7615_reg_map(struct mt7615_dev *dev, u32 addr)
 {
 	u32 base, offset;
+
+	if (is_mt6765(&dev->mt76))
+		return mt6765_fixed_reg_map(dev, addr);
 
 	if (is_mt7663(&dev->mt76)) {
 		base = addr & MT7663_MCU_PCIE_REMAP_2_BASE;

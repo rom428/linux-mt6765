@@ -63,6 +63,34 @@ const u32 mt7663e_reg_map[] = {
 	[MT_EFUSE_ADDR_BASE]	= 0x78011000,
 };
 
+/*
+ * The layout is the one of the MT7663. The address map has no window with a
+ * variable target, see mt7615_reg_map() for the fixed ones.
+ */
+const u32 mt6765_reg_map[] = {
+	[MT_TOP_CFG_BASE]	= 0xb0000,
+	[MT_HW_BASE]		= 0x02000,
+	[MT_DMA_SHDL_BASE]	= 0x06000,
+	[MT_HIF_BASE]		= 0x04000,
+	[MT_CSR_BASE]		= 0x07000,
+	[MT_PLE_BASE]		= 0x08000,
+	[MT_PSE_BASE]		= 0x0c000,
+	[MT_PP_BASE]		= 0x0e000,
+	[MT_CFG_BASE]		= 0x20000,
+	[MT_ARB_BASE]		= 0x20c00,
+	[MT_AGG_BASE]		= 0x22000,
+	[MT_TMAC_BASE]		= 0x24000,
+	[MT_RMAC_BASE]		= 0x25000,
+	[MT_DMA_BASE]		= 0x27000,
+	[MT_PF_BASE]		= 0x28000,
+	[MT_WTBL_BASE_ON]	= 0x29000,
+	[MT_WTBL_BASE_OFF]	= 0x29800,
+	[MT_LPON_BASE]		= 0x2b000,
+	[MT_MIB_BASE]		= 0x2d000,
+	[MT_WTBL_BASE_ADDR]	= 0x30000,
+	[MT_TOP_MISC_BASE]	= 0xc0000,
+};
+
 static void
 mt7615_rx_poll_complete(struct mt76_dev *mdev, enum mt76_rxq_id q)
 {
@@ -204,8 +232,16 @@ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
 
 	dev->reg_map = map;
 	dev->ops = ops;
-	mdev->rev = (mt76_rr(dev, MT_HW_CHIPID) << 16) |
-		    (mt76_rr(dev, MT_HW_REV) & 0xff);
+	if (map == mt6765_reg_map) {
+		/* The chip id register has another value on this SoC */
+		mdev->rev = 0x6632 << 16;
+		ret = mt6765_wmac_power_on(dev);
+		if (ret)
+			goto err_free_dev;
+	} else {
+		mdev->rev = (mt76_rr(dev, MT_HW_CHIPID) << 16) |
+			    (mt76_rr(dev, MT_HW_REV) & 0xff);
+	}
 	dev_dbg(mdev->dev, "ASIC revision: %04x\n", mdev->rev);
 
 	dev->bus_ops = dev->mt76.bus;
@@ -213,7 +249,7 @@ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
 			       GFP_KERNEL);
 	if (!bus_ops) {
 		ret = -ENOMEM;
-		goto err_free_dev;
+		goto err_power_off;
 	}
 
 	bus_ops->rr = mt7615_rr;
@@ -226,12 +262,15 @@ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
 	ret = devm_request_irq(mdev->dev, irq, mt7615_irq_handler,
 			       IRQF_SHARED, KBUILD_MODNAME, dev);
 	if (ret)
-		goto err_free_dev;
+		goto err_power_off;
 
 	if (is_mt7663(mdev))
 		mt76_wr(dev, MT_PCIE_IRQ_ENABLE, 1);
 
-	ret = mt7615_register_device(dev);
+	if (is_mt6765(mdev))
+		ret = mt6765_wmac_register(dev);
+	else
+		ret = mt7615_register_device(dev);
 	if (ret)
 		goto err_free_irq;
 
@@ -239,6 +278,9 @@ int mt7615_mmio_probe(struct device *pdev, void __iomem *mem_base,
 
 err_free_irq:
 	devm_free_irq(pdev, irq, dev);
+err_power_off:
+	if (is_mt6765(mdev))
+		mt6765_wmac_power_off(dev);
 err_free_dev:
 	mt76_free_device(&dev->mt76);
 
@@ -256,14 +298,30 @@ static int __init mt7615_init(void)
 	if (IS_ENABLED(CONFIG_MT7622_WMAC)) {
 		ret = platform_driver_register(&mt7622_wmac_driver);
 		if (ret)
-			pci_unregister_driver(&mt7615_pci_driver);
+			goto err_pci;
 	}
+
+	if (IS_ENABLED(CONFIG_MT6765_WMAC)) {
+		ret = platform_driver_register(&mt6765_wmac_driver);
+		if (ret)
+			goto err_mt7622;
+	}
+
+	return 0;
+
+err_mt7622:
+	if (IS_ENABLED(CONFIG_MT7622_WMAC))
+		platform_driver_unregister(&mt7622_wmac_driver);
+err_pci:
+	pci_unregister_driver(&mt7615_pci_driver);
 
 	return ret;
 }
 
 static void __exit mt7615_exit(void)
 {
+	if (IS_ENABLED(CONFIG_MT6765_WMAC))
+		platform_driver_unregister(&mt6765_wmac_driver);
 	if (IS_ENABLED(CONFIG_MT7622_WMAC))
 		platform_driver_unregister(&mt7622_wmac_driver);
 	pci_unregister_driver(&mt7615_pci_driver);

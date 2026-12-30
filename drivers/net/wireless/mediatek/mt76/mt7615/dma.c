@@ -51,7 +51,7 @@ mt7615_init_tx_queues(struct mt7615_dev *dev)
 	if (ret)
 		return ret;
 
-	if (!is_mt7615(&dev->mt76))
+	if (!is_mt7615(&dev->mt76) && !is_mt6765(&dev->mt76))
 		return mt7622_init_tx_queues_multi(dev);
 
 	ret = mt76_connac_init_tx_queues(&dev->mphy, 0, MT7615_TX_RING_SIZE,
@@ -59,7 +59,9 @@ mt7615_init_tx_queues(struct mt7615_dev *dev)
 	if (ret)
 		return ret;
 
-	return mt76_init_mcu_queue(&dev->mt76, MT_MCUQ_WM, MT7615_TXQ_MCU,
+	return mt76_init_mcu_queue(&dev->mt76, MT_MCUQ_WM,
+				   is_mt6765(&dev->mt76) ? MT7622_TXQ_MCU :
+							   MT7615_TXQ_MCU,
 				   MT7615_TX_MCU_RING_SIZE, MT_TX_RING_BASE);
 }
 
@@ -198,6 +200,24 @@ static void mt7663_dma_sched_init(struct mt7615_dev *dev)
 	mt76_wr(dev, MT_DMA_SHDL(MT_DMASHDL_SCHED_SET1), 0xedcba987);
 }
 
+static void mt6765_dma_sched_init(struct mt7615_dev *dev)
+{
+	int i;
+
+	mt76_rmw(dev, MT_DMA_SHDL(MT_DMASHDL_PKT_MAX_SIZE),
+		 MT_DMASHDL_PKT_MAX_SIZE_PLE | MT_DMASHDL_PKT_MAX_SIZE_PSE,
+		 FIELD_PREP(MT_DMASHDL_PKT_MAX_SIZE_PLE, 1) |
+		 FIELD_PREP(MT_DMASHDL_PKT_MAX_SIZE_PSE, 0x18));
+
+	/* all queues use group 0, disable the refill of the others */
+	mt76_wr(dev, MT_DMA_SHDL(MT_DMASHDL_REFILL), GENMASK(31, 17));
+	mt76_wr(dev, MT_DMA_SHDL(MT_DMASHDL_GROUP_QUOTA(0)),
+		FIELD_PREP(MT_DMASHDL_GROUP_QUOTA_MIN, 3) |
+		FIELD_PREP(MT_DMASHDL_GROUP_QUOTA_MAX, 0xfff));
+	for (i = 1; i < 15; i++)
+		mt76_wr(dev, MT_DMA_SHDL(MT_DMASHDL_GROUP_QUOTA(i)), 0);
+}
+
 void mt7615_dma_start(struct mt7615_dev *dev)
 {
 	/* start dma engine */
@@ -209,12 +229,33 @@ void mt7615_dma_start(struct mt7615_dev *dev)
 	if (is_mt7622(&dev->mt76))
 		mt7622_dma_sched_init(dev);
 
+	if (is_mt6765(&dev->mt76))
+		mt6765_dma_sched_init(dev);
+
 	if (is_mt7663(&dev->mt76)) {
 		mt7663_dma_sched_init(dev);
 
 		mt76_wr(dev, MT_MCU2HOST_INT_ENABLE, MT7663_MCU_CMD_ERROR_MASK);
 	}
 
+}
+
+static void mt6765_dma_config(struct mt7615_dev *dev)
+{
+	int i;
+
+	mt76_wr(dev, MT_WPDMA_PAUSE_TX, 0);
+	mt76_set(dev, MT_WPDMA_APSRC_ACK, MT_WPDMA_APSRC_ACK_LOCK);
+	for (i = 0; i < 4; i++)
+		mt76_wr(dev, MT_TX_RING_EXT(i), 0);
+	for (i = 0; i < 2; i++)
+		mt76_wr(dev, MT_RX_RING_EXT(i), 0);
+
+	mt76_set(dev, MT_WPDMA_GLO_CFG,
+		 FIELD_PREP(MT_WPDMA_GLO_CFG_DMA_BURST_SIZE, 3) |
+		 FIELD_PREP(MT_WPDMA_GLO_CFG_MULTI_DMA_EN, 2) |
+		 MT_WPDMA_GLO_CFG_ADDR_EXT_EN |
+		 MT_WPDMA_GLO_CFG_CLK_GATE_DIS);
 }
 
 int mt7615_dma_init(struct mt7615_dev *dev)
@@ -229,6 +270,11 @@ int mt7615_dma_init(struct mt7615_dev *dev)
 		MT_WPDMA_GLO_CFG_TX_WRITEBACK_DONE |
 		MT_WPDMA_GLO_CFG_FIFO_LITTLE_ENDIAN |
 		MT_WPDMA_GLO_CFG_OMIT_TX_INFO);
+
+	if (is_mt6765(&dev->mt76)) {
+		mt6765_dma_config(dev);
+		goto reset_idx;
+	}
 
 	mt76_rmw_field(dev, MT_WPDMA_GLO_CFG,
 		       MT_WPDMA_GLO_CFG_TX_BT_SIZE_BIT0, 0x1);
@@ -255,6 +301,7 @@ int mt7615_dma_init(struct mt7615_dev *dev)
 		mt76_clear(dev, 0x7000, BIT(23));
 	}
 
+reset_idx:
 	mt76_wr(dev, MT_WPDMA_RST_IDX, ~0);
 
 	ret = mt7615_init_tx_queues(dev);
@@ -295,7 +342,7 @@ int mt7615_dma_init(struct mt7615_dev *dev)
 	mask = MT_INT_RX_DONE_ALL | mt7615_tx_mcu_int_mask(dev);
 	if (is_mt7663(&dev->mt76))
 	    mask |= MT7663_INT_MCU_CMD;
-	else
+	else if (!is_mt6765(&dev->mt76)) /* no firmware recovery yet */
 	    mask |= MT_INT_MCU_CMD;
 
 	mt76_connac_irq_enable(&dev->mt76, mask);
@@ -310,7 +357,12 @@ void mt7615_dma_cleanup(struct mt7615_dev *dev)
 	mt76_clear(dev, MT_WPDMA_GLO_CFG,
 		   MT_WPDMA_GLO_CFG_TX_DMA_EN |
 		   MT_WPDMA_GLO_CFG_RX_DMA_EN);
-	mt76_set(dev, MT_WPDMA_GLO_CFG, MT_WPDMA_GLO_CFG_SW_RESET);
+	if (is_mt6765(&dev->mt76))
+		mt76_poll_msec(dev, MT_WPDMA_GLO_CFG,
+			       MT_WPDMA_GLO_CFG_TX_DMA_BUSY |
+			       MT_WPDMA_GLO_CFG_RX_DMA_BUSY, 0, 100);
+	else
+		mt76_set(dev, MT_WPDMA_GLO_CFG, MT_WPDMA_GLO_CFG_SW_RESET);
 
 	mt76_dma_cleanup(&dev->mt76);
 }

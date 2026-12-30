@@ -29,6 +29,17 @@ config MT7622_WMAC
 	  which has the same feature set as a MT7615, but limited to
 	  2.4 GHz only.
 
+config MT6765_WMAC
+	bool "MT6765 (SoC) WMAC support"
+	depends on MT7615E
+	depends on MT6765_CONSYS=y || MT6765_CONSYS=MT7615E
+	help
+	  This adds support for the built-in WMAC on MT6765 SoC devices,
+	  which supports IEEE 802.11ac with one spatial stream.
+
+	  The driver loads the firmware so far, but it does not register
+	  a wireless device yet.
+
 config MT7663_USB_SDIO_COMMON
 	tristate
 	select MT7615_COMMON
