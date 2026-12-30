@@ -120,6 +120,17 @@
 			reg = <0x00 0xbffff000 0x00 0x1000>;
 			no-map;
 		};
+
+		/*
+		 * Firmware memory of the Wi-Fi/BT subsystem (CONSYS), which can
+		 * only address it through a window aligned to 16 MiB.
+		 */
+		consys_mem: consys-memory {
+			size = <0x00 0x400000>;
+			alignment = <0x00 0x1000000>;
+			alloc-ranges = <0x00 0x40000000 0x00 0x80000000>;
+			no-map;
+		};
 	};
 
 //	vbus_reg: vbus-reg {
