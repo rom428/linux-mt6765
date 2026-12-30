@@ -428,7 +428,7 @@ phy-supply = <&mt6357_vusb33_fixed_reg>;
 		pins-bus {
 			pinmux = <PINMUX_GPIO48__FUNC_SCL5>,
 				 <PINMUX_GPIO49__FUNC_SDA5>;
-			bias-disable;
+			bias-pull-up;
 		};
 	};
 
