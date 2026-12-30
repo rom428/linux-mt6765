@@ -900,6 +900,31 @@
 			#clock-cells = <1>;
 		};
 
+		afe: audio-controller@11220000 {
+			compatible = "mediatek,mt6765-afe-pcm";
+			reg = <0 0x11220000 0 0x1000>;
+			interrupts = <GIC_SPI 153 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&infracfg CLK_IFR_AUDIO>,
+				 <&topckgen CLK_TOP_AUDIO_SEL>,
+				 <&topckgen CLK_TOP_AUD_INTBUS_SEL>,
+				 <&audio CLK_AUDIO_AFE>,
+				 <&audio CLK_AUDIO_DAC>,
+				 <&audio CLK_AUDIO_DAC_PREDIS>,
+				 <&infracfg CLK_IFR_AUDIO_26M_BCLK>;
+			clock-names = "infra_sys_audio_clk",
+				      "top_mux_audio",
+				      "top_mux_aud_intbus",
+				      "aud_afe_clk",
+				      "aud_dac_clk",
+				      "aud_dac_predis_clk",
+				      "mtkaif_26m_clk";
+			assigned-clocks = <&topckgen CLK_TOP_AUDIO_SEL>,
+					  <&topckgen CLK_TOP_AUD_INTBUS_SEL>;
+			assigned-clock-parents = <&clk26m>,
+						 <&topckgen CLK_TOP_SYSPLL1_D4>;
+			status = "disabled";
+		};
+
 		mmc0: mmc@11230000 {
 			compatible = "mediatek,mt6765-mmc",
 				     "mediatek,mt8183-mmc";
