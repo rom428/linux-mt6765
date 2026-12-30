@@ -146,6 +146,8 @@
 #define BQ256XX_WATCHDOG_DIS	0
 #define BQ256XX_WDT_BIT_SHIFT	4
 
+#define BQ256XX_EN_TIMER	BIT(3)
+
 #define BQ256XX_REG_RST		BIT(7)
 
 /**
@@ -1533,6 +1535,12 @@ static int bq256xx_hw_init(struct bq256xx_device *bq)
 	ret = regmap_update_bits(bq->regmap, BQ256XX_CHARGER_CONTROL_1,
 				 BQ256XX_WATCHDOG_MASK, wd_reg_val <<
 						BQ256XX_WDT_BIT_SHIFT);
+	if (ret)
+		return ret;
+
+	/* Other systems can leave the charging safety timer disabled */
+	ret = regmap_set_bits(bq->regmap, BQ256XX_CHARGER_CONTROL_1,
+			      BQ256XX_EN_TIMER);
 	if (ret)
 		return ret;
 
