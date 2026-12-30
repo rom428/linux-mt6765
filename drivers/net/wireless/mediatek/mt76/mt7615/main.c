@@ -731,6 +731,20 @@ static void mt7615_sta_rate_tbl_update(struct ieee80211_hw *hw,
 	spin_unlock_bh(&dev->mt76.lock);
 }
 
+/*
+ * The radio of the MT6765 can sleep even if the driver has the ownership, and
+ * asking for it again wakes it up. Otherwise the frames wait for the next
+ * beacon that the firmware listens to.
+ */
+void mt6765_wake_radio(struct mt7615_dev *dev)
+{
+	if (!READ_ONCE(dev->radio_sleepy) || !dev->mt76.token_count)
+		return;
+
+	WRITE_ONCE(dev->radio_sleepy, false);
+	mt76_wr(dev, MT_CONN_HIF_ON_LPCTL, MT_CFG_LPCR_HOST_DRV_OWN);
+}
+
 void mt7615_tx_worker(struct mt76_worker *w)
 {
 	struct mt7615_dev *dev = container_of(w, struct mt7615_dev,
@@ -742,6 +756,7 @@ void mt7615_tx_worker(struct mt76_worker *w)
 	}
 
 	mt76_tx_worker_run(&dev->mt76);
+	mt6765_wake_radio(dev);
 	mt76_connac_pm_unref(&dev->mphy, &dev->pm);
 }
 

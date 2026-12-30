@@ -264,6 +264,7 @@ struct mt7615_dev {
 	struct regmap *infracfg;
 	struct mt6765_consys *consys;
 	struct sk_buff_head ba_event_list;
+	bool radio_sleepy;
 	struct work_struct ba_work;
 	int (*load_firmware)(struct mt7615_dev *dev);
 	const u32 *reg_map;
@@ -537,6 +538,7 @@ int mt7615_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 			  struct mt76_tx_info *tx_info);
 
 void mt7615_tx_worker(struct mt76_worker *w);
+void mt6765_wake_radio(struct mt7615_dev *dev);
 void mt7615_tx_token_put(struct mt7615_dev *dev);
 bool mt7615_rx_check(struct mt76_dev *mdev, void *data, int len);
 void mt7615_queue_rx_skb(struct mt76_dev *mdev, enum mt76_rxq_id q,

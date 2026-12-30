@@ -576,6 +576,12 @@ mt7615_mcu_rx_unsolicited_event(struct mt7615_dev *dev, struct sk_buff *skb)
 	case MCU_EVENT_BSS_ABSENCE:
 		mt7615_mcu_bss_event(dev, skb);
 		break;
+	case MCU_EVENT_LP_INFO:
+		if (!is_mt6765(&dev->mt76) || skb->len <= sizeof(*rxd))
+			break;
+		WRITE_ONCE(dev->radio_sleepy, !!skb->data[sizeof(*rxd)]);
+		mt6765_wake_radio(dev);
+		break;
 	case MCU_EVENT_RX_ADDBA:
 	case MCU_EVENT_RX_DELBA:
 		if (!is_mt6765(&dev->mt76))
@@ -606,7 +612,8 @@ void mt7615_mcu_rx_event(struct mt7615_dev *dev, struct sk_buff *skb)
 	    rxd->eid == MCU_EVENT_SCAN_DONE ||
 	    rxd->eid == MCU_EVENT_COREDUMP ||
 	    rxd->eid == MCU_EVENT_ROC ||
-	    (is_mt6765(&dev->mt76) && (rxd->eid == MCU_EVENT_RX_ADDBA ||
+	    (is_mt6765(&dev->mt76) && (rxd->eid == MCU_EVENT_LP_INFO ||
+				       rxd->eid == MCU_EVENT_RX_ADDBA ||
 				       rxd->eid == MCU_EVENT_RX_DELBA)) ||
 	    !rxd->seq)
 		mt7615_mcu_rx_unsolicited_event(dev, skb);

@@ -1037,12 +1037,14 @@ static int mt6765_mcu_pm_abort(struct mt7615_dev *dev,
 				 req, sizeof(req), false);
 }
 
-/* TODO: power saving. For now the radio is always on. */
-static int mt6765_mcu_disable_ps(struct mt7615_dev *dev,
-				 struct ieee80211_vif *vif)
+/* The firmware tells the access point and wakes up for the beacons */
+static int mt6765_mcu_set_ps(struct mt7615_dev *dev, struct ieee80211_vif *vif)
 {
 	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
-	u8 req[4] = { mvif->mt76.idx };
+	u8 req[4] = {
+		mvif->mt76.idx,
+		vif->cfg.ps ? 2 : 0, /* 2: stay awake while there is traffic */
+	};
 
 	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_PS_PROFILE),
 				 req, sizeof(req), false);
@@ -1290,6 +1292,8 @@ static void mt6765_stop(struct ieee80211_hw *hw, bool suspend)
 	cancel_delayed_work_sync(&dev->phy.scan_work);
 	cancel_work_sync(&dev->ba_work);
 	skb_queue_purge(&dev->ba_event_list);
+	cancel_delayed_work_sync(&dev->pm.ps_work);
+	cancel_work_sync(&dev->pm.wake_work);
 	cancel_delayed_work_sync(&dev->mphy.mac_work);
 	timer_delete_sync(&dev->phy.roc_timer);
 	cancel_work_sync(&dev->phy.roc_work);
@@ -1310,7 +1314,7 @@ static int mt6765_add_interface(struct ieee80211_hw *hw,
 	if (vif->type != NL80211_IFTYPE_STATION)
 		return -EOPNOTSUPP;
 
-	mutex_lock(&dev->mt76.mutex);
+	mt7615_mutex_acquire(dev);
 
 	if (dev->mt76.vif_mask) {
 		ret = -ENOSPC;
@@ -1345,7 +1349,7 @@ static int mt6765_add_interface(struct ieee80211_hw *hw,
 	/* The firmware forgets the station after the BSS */
 	vif->driver_flags |= IEEE80211_VIF_REMOVE_AP_AFTER_DISASSOC;
 out:
-	mutex_unlock(&dev->mt76.mutex);
+	mt7615_mutex_release(dev);
 
 	return ret;
 }
@@ -1357,7 +1361,7 @@ static void mt6765_remove_interface(struct ieee80211_hw *hw,
 	struct mt7615_dev *dev = mt7615_hw_dev(hw);
 	int i;
 
-	mutex_lock(&dev->mt76.mutex);
+	mt7615_mutex_acquire(dev);
 
 	mt6765_mcu_bss_activate(dev, vif, false);
 	for (i = 0; i < MT6765_NUM_GROUP_KEYS; i++)
@@ -1366,7 +1370,7 @@ static void mt6765_remove_interface(struct ieee80211_hw *hw,
 	rcu_assign_pointer(dev->mt76.wcid[MT6765_BMC_WLAN_IDX], NULL);
 	dev->mt76.vif_mask &= ~BIT_ULL(mvif->mt76.idx);
 
-	mutex_unlock(&dev->mt76.mutex);
+	mt7615_mutex_release(dev);
 
 	synchronize_rcu();
 	mt76_wcid_cleanup(&dev->mt76, &mvif->sta.wcid);
@@ -1448,7 +1452,7 @@ static int mt6765_connect(struct mt7615_dev *dev, struct ieee80211_vif *vif)
 	if (ret)
 		return ret;
 
-	ret = mt6765_mcu_disable_ps(dev, vif);
+	ret = mt6765_mcu_set_ps(dev, vif);
 	if (ret)
 		return ret;
 
@@ -1473,6 +1477,28 @@ static void mt6765_disconnect(struct mt7615_dev *dev, struct ieee80211_vif *vif)
 	mvif->group_keys = 0;
 }
 
+/*
+ * With the power saving the radio sleeps by itself, and it does not wake up to
+ * transmit unless the driver takes the ownership back from the firmware.
+ */
+static void mt6765_update_pm(struct mt7615_dev *dev, struct ieee80211_vif *vif)
+{
+	struct mt7615_vif *mvif = (struct mt7615_vif *)vif->drv_priv;
+	bool enable = mvif->pm_connected && vif->cfg.ps;
+
+	if (dev->pm.enable == enable)
+		return;
+
+	dev->pm.enable = enable;
+	if (enable)
+		return;
+
+	/* It may have slept again, and the periodic work may be stopped */
+	mt76_connac_pm_wake(&dev->mphy, &dev->pm);
+	ieee80211_queue_delayed_work(dev->mphy.hw, &dev->mphy.mac_work,
+				     MT6765_MAC_WORK_INTERVAL);
+}
+
 static void mt6765_bss_info_changed(struct ieee80211_hw *hw,
 				    struct ieee80211_vif *vif,
 				    struct ieee80211_bss_conf *info,
@@ -1482,7 +1508,7 @@ static void mt6765_bss_info_changed(struct ieee80211_hw *hw,
 	struct mt7615_dev *dev = mt7615_hw_dev(hw);
 	int ret = 0;
 
-	mutex_lock(&dev->mt76.mutex);
+	mt7615_mutex_acquire(dev);
 
 	if (changed & BSS_CHANGED_ASSOC) {
 		if (vif->cfg.assoc)
@@ -1511,7 +1537,14 @@ static void mt6765_bss_info_changed(struct ieee80211_hw *hw,
 		}
 	}
 
-	mutex_unlock(&dev->mt76.mutex);
+	/* Already sent when it connects */
+	if (!ret && mvif->connected &&
+	    (changed & BSS_CHANGED_PS) && !(changed & BSS_CHANGED_ASSOC))
+		ret = mt6765_mcu_set_ps(dev, vif);
+
+	mt6765_update_pm(dev, vif);
+
+	mt7615_mutex_release(dev);
 
 	if (ret)
 		dev_err(dev->mt76.dev, "Failed to set the BSS: %d\n", ret);
@@ -1532,7 +1565,7 @@ static int mt6765_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	    key->keyidx >= MT6765_NUM_GROUP_KEYS)
 		return -EOPNOTSUPP;
 
-	mutex_lock(&dev->mt76.mutex);
+	mt7615_mutex_acquire(dev);
 
 	if (cmd == SET_KEY) {
 		if (!sta && !mvif->connected) {
@@ -1558,7 +1591,7 @@ static int mt6765_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 			mvif->group_keys &= ~BIT(key->keyidx);
 	}
 out:
-	mutex_unlock(&dev->mt76.mutex);
+	mt7615_mutex_release(dev);
 
 	return ret;
 }
@@ -1617,7 +1650,7 @@ static void mt6765_mgd_prepare_tx(struct ieee80211_hw *hw,
 	if (mvif->connected)
 		return;
 
-	mutex_lock(&dev->mt76.mutex);
+	mt7615_mutex_acquire(dev);
 
 	mt6765_release_channel(dev, vif);
 	phy->roc_grant = false;
@@ -1634,7 +1667,7 @@ static void mt6765_mgd_prepare_tx(struct ieee80211_hw *hw,
 	else
 		dev_err(dev->mt76.dev, "Failed to get the channel: %d\n", ret);
 
-	mutex_unlock(&dev->mt76.mutex);
+	mt7615_mutex_release(dev);
 
 	/* The firmware may have left it stopped after the last connection */
 	ieee80211_wake_queues(hw);
@@ -1650,21 +1683,32 @@ static void mt6765_mgd_complete_tx(struct ieee80211_hw *hw,
 	if (!info->success)
 		mt6765_flush(hw, vif, 0, false);
 
-	mutex_lock(&dev->mt76.mutex);
+	mt7615_mutex_acquire(dev);
 	mt6765_release_channel(dev, vif);
-	mutex_unlock(&dev->mt76.mutex);
+	mt7615_mutex_release(dev);
 }
 
 static int mt6765_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			  struct ieee80211_scan_request *req)
 {
-	return mt76_connac_mcu_hw_scan(hw->priv, vif, req);
+	struct mt7615_dev *dev = mt7615_hw_dev(hw);
+	int ret;
+
+	mt7615_mutex_acquire(dev);
+	ret = mt76_connac_mcu_hw_scan(hw->priv, vif, req);
+	mt7615_mutex_release(dev);
+
+	return ret;
 }
 
 static void mt6765_cancel_hw_scan(struct ieee80211_hw *hw,
 				  struct ieee80211_vif *vif)
 {
+	struct mt7615_dev *dev = mt7615_hw_dev(hw);
+
+	mt7615_mutex_acquire(dev);
 	mt76_connac_mcu_cancel_hw_scan(hw->priv, vif);
+	mt7615_mutex_release(dev);
 }
 
 /*
@@ -1707,8 +1751,10 @@ static void mt6765_regd_notifier(struct wiphy *wiphy,
 	memcpy(dev->mt76.alpha2, request->alpha2, sizeof(dev->mt76.alpha2));
 	dev->mt76.region = request->dfs_region;
 
+	mt7615_mutex_acquire(dev);
 	if (mt6765_mcu_set_channel_domain(dev))
 		dev_err(dev->mt76.dev, "Failed to set the channels\n");
+	mt7615_mutex_release(dev);
 }
 
 /* Undo what mt7615_init_device() offers and does not work here */
@@ -1728,8 +1774,10 @@ static void mt6765_init_wiphy(struct mt7615_dev *dev)
 	wiphy->max_match_sets = 0;
 	wiphy->max_sched_scan_reqs = 0;
 
-	/* The firmware controls the rates */
+	/* The firmware controls the rates and the power saving */
 	ieee80211_hw_set(hw, HAS_RATE_CONTROL);
+	ieee80211_hw_set(hw, SUPPORTS_PS);
+	ieee80211_hw_set(hw, SUPPORTS_DYNAMIC_PS);
 	/* One buffer for each frame, so that mac80211 does not join them */
 	hw->max_tx_fragments = 1;
 
@@ -1777,7 +1825,68 @@ static void mt6765_wmac_stop(struct mt7615_dev *dev)
 		dev_warn(mdev->dev, "Timeout for firmware own\n");
 }
 
-/* TODO: access point mode and power saving */
+static int mt6765_mcu_drv_pmctrl(struct mt7615_dev *dev)
+{
+	struct mt76_phy *mphy = &dev->mphy;
+	struct mt76_connac_pm *pm = &dev->pm;
+	int i, ret = 0;
+
+	mutex_lock(&pm->mutex);
+
+	if (!test_bit(MT76_STATE_PM, &mphy->state))
+		goto out;
+
+	for (i = 0; i < MT7615_DRV_OWN_RETRY_COUNT; i++) {
+		mt76_wr(dev, MT_CONN_HIF_ON_LPCTL, MT_CFG_LPCR_HOST_DRV_OWN);
+		/* It takes 1 to 3 ms */
+		if (mt76_poll_msec_tick(dev, MT_CONN_HIF_ON_LPCTL,
+					MT_CFG_LPCR_HOST_FW_OWN, 0, 50, 1))
+			break;
+	}
+	if (i == MT7615_DRV_OWN_RETRY_COUNT) {
+		dev_err(dev->mt76.dev, "driver own failed\n");
+		ret = -EIO;
+		goto out;
+	}
+	clear_bit(MT76_STATE_PM, &mphy->state);
+
+	pm->stats.last_wake_event = jiffies;
+	pm->stats.doze_time += pm->stats.last_wake_event -
+			       pm->stats.last_doze_event;
+out:
+	mutex_unlock(&pm->mutex);
+
+	return ret;
+}
+
+static int mt6765_mcu_fw_pmctrl(struct mt7615_dev *dev)
+{
+	struct mt76_connac_pm *pm = &dev->pm;
+
+	/* The periodic work does not run while the chip can sleep */
+	mt76_tx_status_check(&dev->mt76, false);
+
+	mutex_lock(&pm->mutex);
+
+	if (!mt76_connac_skip_fw_pmctrl(&dev->mphy, pm)) {
+		mt76_wr(dev, MT_CONN_HIF_ON_LPCTL, MT_CFG_LPCR_HOST_FW_OWN);
+
+		pm->stats.last_doze_event = jiffies;
+		pm->stats.awake_time += pm->stats.last_doze_event -
+					pm->stats.last_wake_event;
+	}
+
+	mutex_unlock(&pm->mutex);
+
+	return 0;
+}
+
+static const struct mt7615_mcu_ops mt6765_mcu_ops = {
+	.set_drv_ctrl = mt6765_mcu_drv_pmctrl,
+	.set_fw_ctrl = mt6765_mcu_fw_pmctrl,
+};
+
+/* TODO: access point mode */
 int mt6765_wmac_register(struct mt7615_dev *dev)
 {
 	int ret;
@@ -1789,6 +1898,7 @@ int mt6765_wmac_register(struct mt7615_dev *dev)
 	skb_queue_head_init(&dev->ba_event_list);
 	dev->mt76.wcid_mask[0] |= GENMASK(MT6765_STA_WLAN_IDX - 1, 0);
 	dev->load_firmware = mt6765_load_firmware;
+	dev->mcu_ops = &mt6765_mcu_ops;
 	/* The firmware scans by itself, like this version of the others */
 	dev->fw_ver = MT7615_FIRMWARE_V3;
 
