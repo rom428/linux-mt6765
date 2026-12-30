@@ -234,6 +234,14 @@
 
 	pinctrl-0 = <&i2c5_pins>;
 	pinctrl-names = "default";
+
+	charger@6b {
+		compatible = "ti,bq25601";
+		reg = <0x6b>;
+		monitored-battery = <&bateria>;
+		input-current-limit-microamp = <1000000>;
+		input-voltage-limit-microvolt = <4600000>;
+	};
 };
 
 &mt6357_pmic {
@@ -461,41 +469,18 @@
 };
 
 
-&i2c5 {
-	charger@6b {
-		compatible = "ti,bq25601";
-		reg = <0x6b>;
-		monitored-battery = <&bateria>;
-		input-current-limit-microamp = <1000000>;
-		input-voltage-limit-microvolt = <4600000>;
-	};
-};
-
 / {
+	/*
+	 * The vendor kernel charges with up to 2.048 A and 4.368 V, but it
+	 * lowers them with the temperature of the battery, which is not
+	 * available here yet.
+	 */
 	bateria: battery {
 		compatible = "simple-battery";
-		constant-charge-current-max-microamp = <2040000>;
+		constant-charge-current-max-microamp = <1020000>;
 		constant-charge-voltage-max-microvolt = <4208000>;
 		precharge-current-microamp = <180000>;
 		charge-term-current-microamp = <180000>;
-	};
-};
-
-&i2c5 {
-	charger@6b {
-		compatible = "ti,bq25601";
-		reg = <0x6b>;
-		input-current-limit-microamp = <1000000>;
-		input-voltage-limit-microvolt = <4600000>;
-	};
-};
-
-&i2c5 {
-	charger@6b {
-		compatible = "ti,bq25601";
-		reg = <0x6b>;
-		input-current-limit-microamp = <1000000>;
-		input-voltage-limit-microvolt = <4600000>;
 	};
 };
 
