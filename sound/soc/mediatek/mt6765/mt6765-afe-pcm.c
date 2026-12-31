@@ -2,11 +2,13 @@
 /*
  * Audio front end of the MediaTek MT6765
  *
- * Only the playback from the memory (DL1) to the codec of the PMIC (ADDA) is
- * supported. Based on the driver of the MT6797.
+ * Only the playback from the memory (DL1) to the codec of the PMIC (ADDA), and
+ * the capture from the codec to the memory (VUL), are supported. Based on the
+ * driver of the MT6797.
  */
 
 #include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
@@ -25,12 +27,14 @@
 
 enum {
 	MT6765_MEMIF_DL1,
+	MT6765_MEMIF_VUL,
 	MT6765_MEMIF_NUM,
 	MT6765_DAI_ADDA = MT6765_MEMIF_NUM,
 };
 
 enum {
 	MT6765_IRQ_0,
+	MT6765_IRQ_1,
 	MT6765_IRQ_NUM,
 };
 
@@ -112,6 +116,26 @@ static const struct mtk_base_memif_data memif_data[MT6765_MEMIF_NUM] = {
 		.agent_disable_reg = -1,
 		.msb_reg = -1,
 	},
+	[MT6765_MEMIF_VUL] = {
+		.name = "VUL",
+		.id = MT6765_MEMIF_VUL,
+		.reg_ofs_base = AFE_VUL_BASE,
+		.reg_ofs_cur = AFE_VUL_CUR,
+		.reg_ofs_end = AFE_VUL_END,
+		.fs_reg = AFE_DAC_CON1,
+		.fs_shift = VUL_MODE_SFT,
+		.fs_maskbit = VUL_MODE_MASK,
+		.mono_reg = AFE_DAC_CON1,
+		.mono_shift = VUL_DATA_SFT,
+		.enable_reg = AFE_DAC_CON0,
+		.enable_shift = VUL_ON_SFT,
+		.hd_reg = AFE_MEMIF_HD_MODE,
+		.hd_shift = VUL_HD_SFT,
+		.hd_align_reg = AFE_MEMIF_HDALIGN,
+		.hd_align_mshift = VUL_HD_ALIGN_SFT,
+		.agent_disable_reg = -1,
+		.msb_reg = -1,
+	},
 };
 
 static const struct mtk_base_irq_data irq_data[MT6765_IRQ_NUM] = {
@@ -128,6 +152,19 @@ static const struct mtk_base_irq_data irq_data[MT6765_IRQ_NUM] = {
 		.irq_clr_reg = AFE_IRQ_MCU_CLR,
 		.irq_clr_shift = IRQ0_MCU_SFT,
 	},
+	[MT6765_IRQ_1] = {
+		.id = MT6765_IRQ_1,
+		.irq_cnt_reg = AFE_IRQ_MCU_CNT1,
+		.irq_cnt_shift = 0,
+		.irq_cnt_maskbit = IRQ1_MCU_CNT_MASK,
+		.irq_fs_reg = AFE_IRQ_MCU_CON1,
+		.irq_fs_shift = IRQ1_MCU_MODE_SFT,
+		.irq_fs_maskbit = IRQ1_MCU_MODE_MASK,
+		.irq_en_reg = AFE_IRQ_MCU_CON0,
+		.irq_en_shift = IRQ1_MCU_SFT,
+		.irq_clr_reg = AFE_IRQ_MCU_CLR,
+		.irq_clr_shift = IRQ1_MCU_SFT,
+	},
 };
 
 /* Every register that is not volatile, so that the cache is always complete */
@@ -138,29 +175,47 @@ static const struct reg_sequence mt6765_afe_init_regs[] = {
 	{ AFE_CONN4, 0 },
 	{ AFE_DL1_BASE, 0 },
 	{ AFE_DL1_END, 0 },
-	{ AFE_CONN_24BIT, O_ADDA_DL_CH1 | O_ADDA_DL_CH2 },
+	{ AFE_CONN9, 0 },
+	{ AFE_CONN10, 0 },
+	{ AFE_VUL_BASE, 0 },
+	{ AFE_VUL_END, 0 },
+	{ AFE_CONN_24BIT, O_ADDA_DL_CH1 | O_ADDA_DL_CH2 | O_VUL_CH1 | O_VUL_CH2 },
 	{ AFE_MEMIF_MSB, 0 },
 	{ AFE_ADDA_DL_SRC2_CON0, 0 },
 	{ AFE_ADDA_DL_SRC2_CON1, DL_2_GAIN_DEFAULT },
+	{ AFE_ADDA_UL_SRC_CON0, 0 },
 	{ AFE_ADDA_UL_DL_CON0, 0 },
+	/* High pass filter of the capture: 35 Hz at 48 kHz */
+	{ AFE_ADDA_IIR_COEF_02_01, 0x00000000 },
+	{ AFE_ADDA_IIR_COEF_04_03, 0x00003fb8 },
+	{ AFE_ADDA_IIR_COEF_06_05, 0x3fb80000 },
+	{ AFE_ADDA_IIR_COEF_08_07, 0x3fb80000 },
+	{ AFE_ADDA_IIR_COEF_10_09, 0x0000c048 },
 	{ AFE_ADDA_PREDIS_CON0, 0 },
 	{ AFE_ADDA_PREDIS_CON1, 0 },
 	{ AFE_IRQ_MCU_CON0, 0 },
 	{ AFE_IRQ_MCU_CON1, 0 },
 	{ AFE_IRQ_MCU_CNT0, 0 },
+	{ AFE_IRQ_MCU_CNT1, 0 },
 	{ AFE_IRQ_MCU_EN, IRQ_MCU_ALL },
 	{ AFE_MEMIF_HD_MODE, 0 },
 	{ AFE_MEMIF_HDALIGN, MEMIF_NORMAL_MODE },
 	{ AFE_ADDA_DL_SDM_DCCOMP_CON, SDM_LEVEL_NORMAL },
+	{ AFE_ADDA_MTKAIF_CFG0, 0 },
+	{ AFE_AUD_PAD_TOP_CFG, AUD_PAD_RX_FIFO_DEFAULT },
 };
 
 static bool mt6765_afe_volatile_reg(struct device *dev, unsigned int reg)
 {
 	switch (reg) {
 	case AFE_DL1_CUR:
+	case AFE_VUL_CUR:
 	case AFE_DAC_MON:
 	case AFE_IRQ_MCU_STATUS:
 	case AFE_IRQ_MCU_CLR:
+	/* Only some bits are known, so read the others from the hardware */
+	case AFE_ADDA_TOP_CON0:
+	case AFE_ADDA_MTKAIF_RX_CFG0:
 		return true;
 	default:
 		return false;
@@ -196,6 +251,26 @@ static int mt6765_adda_hw_params(struct snd_pcm_substream *substream,
 	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
 	unsigned int rate = params_rate(params);
 	unsigned int con0;
+	int ret;
+
+	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		ret = regmap_clear_bits(afe->regmap, AFE_ADDA_TOP_CON0,
+					ADDA_UL_EXTERNAL_ADC);
+		if (ret)
+			return ret;
+
+		ret = regmap_clear_bits(afe->regmap, AFE_ADDA_MTKAIF_RX_CFG0,
+					MTKAIF_RX_DMIC);
+		if (ret)
+			return ret;
+
+		con0 = mtk_adda_ul_rate_transform(afe, rate) << UL_VOICE_MODE_SFT;
+		con0 |= UL_IIR_ON;
+
+		/* The enable bit is controlled below, like in the playback */
+		return regmap_update_bits(afe->regmap, AFE_ADDA_UL_SRC_CON0,
+					  ~(u32)BIT(UL_SRC_ON_SFT), con0);
+	}
 
 	con0 = mtk_adda_dl_rate_transform(afe, rate) << DL_2_INPUT_MODE_SFT;
 	con0 |= DL_2_UP_SAMPLING_X8 | DL_2_MUTE_OFF | DL_2_GAIN_ON;
@@ -207,13 +282,42 @@ static int mt6765_adda_hw_params(struct snd_pcm_substream *substream,
 				  ~(u32)BIT(DL_2_SRC_ON_SFT), con0);
 }
 
+static int mt6765_adda_trigger(struct snd_pcm_substream *substream, int cmd,
+			       struct snd_soc_dai *dai)
+{
+	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
+
+	if (substream->stream != SNDRV_PCM_STREAM_CAPTURE)
+		return 0;
+
+	/* This FIFO needs the clock of the codec, which is on by now */
+	switch (cmd) {
+	case SNDRV_PCM_TRIGGER_START:
+	case SNDRV_PCM_TRIGGER_RESUME:
+		return regmap_set_bits(afe->regmap, AFE_AUD_PAD_TOP_CFG,
+				       AUD_PAD_RX_FIFO_ON);
+	case SNDRV_PCM_TRIGGER_STOP:
+	case SNDRV_PCM_TRIGGER_SUSPEND:
+		return regmap_clear_bits(afe->regmap, AFE_AUD_PAD_TOP_CFG,
+					 AUD_PAD_RX_FIFO_ON);
+	default:
+		return -EINVAL;
+	}
+}
+
 static const struct snd_soc_dai_ops mt6765_adda_ops = {
 	.hw_params = mt6765_adda_hw_params,
+	.trigger = mt6765_adda_trigger,
 };
 
 #define MT6765_FORMATS (SNDRV_PCM_FMTBIT_S16_LE |\
 			SNDRV_PCM_FMTBIT_S24_LE |\
 			SNDRV_PCM_FMTBIT_S32_LE)
+
+#define MT6765_CAPTURE_RATES (SNDRV_PCM_RATE_8000 |\
+			      SNDRV_PCM_RATE_16000 |\
+			      SNDRV_PCM_RATE_32000 |\
+			      SNDRV_PCM_RATE_48000)
 
 static struct snd_soc_dai_driver mt6765_afe_dais[] = {
 	{
@@ -228,6 +332,17 @@ static struct snd_soc_dai_driver mt6765_afe_dais[] = {
 		},
 		.ops = &mtk_afe_fe_ops,
 	}, {
+		.name = "UL1",
+		.id = MT6765_MEMIF_VUL,
+		.capture = {
+			.stream_name = "UL1",
+			.channels_min = 1,
+			.channels_max = 2,
+			.rates = MT6765_CAPTURE_RATES,
+			.formats = MT6765_FORMATS,
+		},
+		.ops = &mtk_afe_fe_ops,
+	}, {
 		.name = "ADDA",
 		.id = MT6765_DAI_ADDA,
 		.playback = {
@@ -235,6 +350,13 @@ static struct snd_soc_dai_driver mt6765_afe_dais[] = {
 			.channels_min = 1,
 			.channels_max = 2,
 			.rates = SNDRV_PCM_RATE_8000_48000,
+			.formats = MT6765_FORMATS,
+		},
+		.capture = {
+			.stream_name = "ADDA Capture",
+			.channels_min = 1,
+			.channels_max = 2,
+			.rates = MT6765_CAPTURE_RATES,
 			.formats = MT6765_FORMATS,
 		},
 		.ops = &mt6765_adda_ops,
@@ -251,11 +373,31 @@ static const struct snd_kcontrol_new mt6765_adda_dl_ch2_mix[] = {
 	SOC_DAPM_SINGLE_AUTODISABLE("DL1_CH2 Switch", AFE_CONN4, I_DL1_CH2, 1, 0),
 };
 
+static const struct snd_kcontrol_new mt6765_ul1_ch1_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("ADDA_UL_CH1 Switch", AFE_CONN9, I_ADDA_UL_CH1, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("ADDA_UL_CH2 Switch", AFE_CONN9, I_ADDA_UL_CH2, 1, 0),
+};
+
+static const struct snd_kcontrol_new mt6765_ul1_ch2_mix[] = {
+	SOC_DAPM_SINGLE_AUTODISABLE("ADDA_UL_CH1 Switch", AFE_CONN10, I_ADDA_UL_CH1, 1, 0),
+	SOC_DAPM_SINGLE_AUTODISABLE("ADDA_UL_CH2 Switch", AFE_CONN10, I_ADDA_UL_CH2, 1, 0),
+};
+
 enum {
 	SUPPLY_SEQ_CLK,
 	SUPPLY_SEQ_ADDA_AFE_ON,
 	SUPPLY_SEQ_ADDA_DL_ON,
+	SUPPLY_SEQ_ADDA_UL_ON,
 };
+
+static int mt6765_adda_ul_event(struct snd_soc_dapm_widget *w,
+				struct snd_kcontrol *kcontrol, int event)
+{
+	/* One sample at 8 kHz, before the clocks stop */
+	usleep_range(125, 135);
+
+	return 0;
+}
 
 static const struct snd_soc_dapm_widget mt6765_afe_widgets[] = {
 	SND_SOC_DAPM_MIXER("ADDA_DL_CH1", SND_SOC_NOPM, 0, 0,
@@ -264,14 +406,24 @@ static const struct snd_soc_dapm_widget mt6765_afe_widgets[] = {
 	SND_SOC_DAPM_MIXER("ADDA_DL_CH2", SND_SOC_NOPM, 0, 0,
 			   mt6765_adda_dl_ch2_mix,
 			   ARRAY_SIZE(mt6765_adda_dl_ch2_mix)),
+	SND_SOC_DAPM_MIXER("UL1_CH1", SND_SOC_NOPM, 0, 0,
+			   mt6765_ul1_ch1_mix,
+			   ARRAY_SIZE(mt6765_ul1_ch1_mix)),
+	SND_SOC_DAPM_MIXER("UL1_CH2", SND_SOC_NOPM, 0, 0,
+			   mt6765_ul1_ch2_mix,
+			   ARRAY_SIZE(mt6765_ul1_ch2_mix)),
 
 	SND_SOC_DAPM_SUPPLY_S("ADDA Enable", SUPPLY_SEQ_ADDA_AFE_ON,
 			      AFE_ADDA_UL_DL_CON0, ADDA_AFE_ON_SFT, 0, NULL, 0),
 	SND_SOC_DAPM_SUPPLY_S("ADDA Playback Enable", SUPPLY_SEQ_ADDA_DL_ON,
 			      AFE_ADDA_DL_SRC2_CON0, DL_2_SRC_ON_SFT, 0, NULL, 0),
+	SND_SOC_DAPM_SUPPLY_S("ADDA Capture Enable", SUPPLY_SEQ_ADDA_UL_ON,
+			      AFE_ADDA_UL_SRC_CON0, UL_SRC_ON_SFT, 0,
+			      mt6765_adda_ul_event, SND_SOC_DAPM_POST_PMD),
 
 	SND_SOC_DAPM_CLOCK_SUPPLY("aud_dac_clk"),
 	SND_SOC_DAPM_CLOCK_SUPPLY("aud_dac_predis_clk"),
+	SND_SOC_DAPM_CLOCK_SUPPLY("aud_adc_clk"),
 	SND_SOC_DAPM_CLOCK_SUPPLY("mtkaif_26m_clk"),
 };
 
@@ -289,6 +441,19 @@ static const struct snd_soc_dapm_route mt6765_afe_routes[] = {
 	{ "ADDA Playback", NULL, "aud_dac_clk" },
 	{ "ADDA Playback", NULL, "aud_dac_predis_clk" },
 	{ "ADDA Playback", NULL, "mtkaif_26m_clk" },
+
+	{ "UL1_CH1", "ADDA_UL_CH1 Switch", "ADDA Capture" },
+	{ "UL1_CH1", "ADDA_UL_CH2 Switch", "ADDA Capture" },
+	{ "UL1_CH2", "ADDA_UL_CH1 Switch", "ADDA Capture" },
+	{ "UL1_CH2", "ADDA_UL_CH2 Switch", "ADDA Capture" },
+
+	{ "UL1", NULL, "UL1_CH1" },
+	{ "UL1", NULL, "UL1_CH2" },
+
+	{ "ADDA Capture", NULL, "ADDA Enable" },
+	{ "ADDA Capture", NULL, "ADDA Capture Enable" },
+	{ "ADDA Capture", NULL, "aud_adc_clk" },
+	{ "ADDA Capture", NULL, "mtkaif_26m_clk" },
 };
 
 static int mt6765_afe_component_probe(struct snd_soc_component *component)
