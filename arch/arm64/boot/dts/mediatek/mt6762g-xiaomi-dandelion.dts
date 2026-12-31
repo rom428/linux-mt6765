@@ -121,6 +121,20 @@
 		};
 
 		/*
+		 * The bootloader loads the modem firmware here and protects it:
+		 * the writes of the CPU are silently dropped.
+		 */
+		modem_reserved: memory@8e000000 {
+			reg = <0x00 0x8e000000 0x00 0x5000000>;
+			no-map;
+		};
+
+		modem_dsp_reserved: memory@95000000 {
+			reg = <0x00 0x95000000 0x00 0x1000000>;
+			no-map;
+		};
+
+		/*
 		 * Firmware memory of the Wi-Fi/BT subsystem (CONSYS), which can
 		 * only address it through a window aligned to 16 MiB.
 		 */
