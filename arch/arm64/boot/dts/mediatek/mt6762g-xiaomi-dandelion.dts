@@ -336,6 +336,7 @@
 	interrupt-parent = <&pio>;
 	interrupts = <144 IRQ_TYPE_LEVEL_HIGH>;
 	#interrupt-cells = <2>;
+	mediatek,micbias0-microvolt = <1900000>;
 
 	fuel-gauge {
 		compatible = "mediatek,mt6357-gauge";
@@ -405,13 +406,17 @@
 		};
 	};
 
-	/* Connection to the codec of the MT6357, only for playback */
+	/* Connection to the codec of the MT6357 */
 	audio_pins: audio-pins {
 		pins {
 			pinmux = <PINMUX_GPIO136__FUNC_AUD_CLK_MOSI>,
 				 <PINMUX_GPIO137__FUNC_AUD_SYNC_MOSI>,
 				 <PINMUX_GPIO138__FUNC_AUD_DAT_MOSI0>,
-				 <PINMUX_GPIO139__FUNC_AUD_DAT_MOSI1>;
+				 <PINMUX_GPIO139__FUNC_AUD_DAT_MOSI1>,
+				 <PINMUX_GPIO140__FUNC_AUD_CLK_MISO>,
+				 <PINMUX_GPIO141__FUNC_AUD_SYNC_MISO>,
+				 <PINMUX_GPIO142__FUNC_AUD_DAT_MISO0>,
+				 <PINMUX_GPIO143__FUNC_AUD_DAT_MISO1>;
 		};
 	};
 
