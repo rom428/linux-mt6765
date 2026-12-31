@@ -13,13 +13,18 @@ SND_SOC_DAILINK_DEFS(playback,
 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
 
+SND_SOC_DAILINK_DEFS(capture,
+	DAILINK_COMP_ARRAY(COMP_CPU("UL1")),
+	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+
 SND_SOC_DAILINK_DEFS(primary_codec,
 	DAILINK_COMP_ARRAY(COMP_CPU("ADDA")),
 	DAILINK_COMP_ARRAY(COMP_CODEC(NULL, "mt6357-snd-codec-aif1")),
 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
 
 static struct snd_soc_dai_link mt6765_mt6357_dai_links[] = {
-	/* Front end */
+	/* Front ends */
 	{
 		.name = "Playback",
 		.stream_name = "Playback",
@@ -29,11 +34,19 @@ static struct snd_soc_dai_link mt6765_mt6357_dai_links[] = {
 		.playback_only = 1,
 		SND_SOC_DAILINK_REG(playback),
 	},
+	{
+		.name = "Capture",
+		.stream_name = "Capture",
+		.trigger = { SND_SOC_DPCM_TRIGGER_PRE,
+			     SND_SOC_DPCM_TRIGGER_PRE },
+		.dynamic = 1,
+		.capture_only = 1,
+		SND_SOC_DAILINK_REG(capture),
+	},
 	/* Back end */
 	{
 		.name = "Primary Codec",
 		.no_pcm = 1,
-		.playback_only = 1,
 		SND_SOC_DAILINK_REG(primary_codec),
 	},
 };
