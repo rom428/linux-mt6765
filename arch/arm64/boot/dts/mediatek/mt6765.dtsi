@@ -1247,12 +1247,17 @@
 			      <0 0x180c1000 0 0x1000>,
 			      <0 0x1100c000 0 0x1000>;
 			reg-names = "mcu", "top-misc", "misc-on", "btif";
+			interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>;
 			clocks = <&infracfg CLK_IFR_BTIF>;
 			clock-names = "btif";
 			resets = <&watchdog MT6765_TOPRGU_CONN_MCU_RST>;
 			mediatek,infracfg = <&infracfg>;
 			mediatek,pwrap = <&pwrap>;
 			status = "disabled";
+
+			bluetooth {
+				compatible = "mediatek,mt6765-bluetooth";
+			};
 
 			processor {
 				power-domains = <&spm MT6765_POWER_DOMAIN_CONN>;
