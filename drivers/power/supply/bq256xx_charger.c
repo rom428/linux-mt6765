@@ -1550,6 +1550,10 @@ static int bq256xx_power_supply_init(struct bq256xx_device *bq,
 		return PTR_ERR(bq->charger);
 	}
 
+	/* This battery has only the limits, a real gauge shows it better */
+	if (device_property_read_bool(dev, "ti,external-gauge"))
+		return 0;
+
 	bq->battery = devm_power_supply_register(bq->dev,
 						      &bq256xx_battery_desc,
 						      psy_cfg);
