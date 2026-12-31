@@ -444,6 +444,18 @@ config BATTERY_MAX17040
 
 	  Driver can be build as a module (max17040_battery).
 
+config BATTERY_MT6357
+	tristate "MediaTek MT6357 PMIC fuel gauge"
+	depends on MFD_MT6397
+	depends on IIO
+	help
+	  Say Y here to enable support for the fuel gauge of the MediaTek
+	  MT6357 PMIC. It reports the charge, the voltage and the current of
+	  the battery.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called mt6357-gauge.
+
 config BATTERY_MAX17042
 	tristate "Maxim MAX17042/17047/17050/8997/8966 family Fuel Gauge"
 	depends on I2C
