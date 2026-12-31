@@ -438,6 +438,20 @@ config BT_MTKSDIO
 	  Say Y here to compile support for MediaTek Bluetooth SDIO devices
 	  into the kernel or say M to compile it as module (btmtksdio).
 
+config BT_MT6765
+	tristate "MediaTek MT6765 Bluetooth driver"
+	depends on BT_HCIUART
+	depends on MT6765_CONSYS
+	depends on USB || !BT_HCIBTUSB_MTK
+	select BT_HCIUART_H4
+	select BT_MTK
+	help
+	  Driver for the Bluetooth function of the connectivity subsystem of
+	  the MediaTek MT6765 SoC.
+
+	  Say Y here to compile support for it into the kernel or say M to
+	  compile it as a module, which is called btmt6765.
+
 config BT_MTKUART
 	tristate "MediaTek HCI UART driver"
 	depends on BT_HCIUART
