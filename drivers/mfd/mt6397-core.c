@@ -165,6 +165,9 @@ static const struct mfd_cell mt6357_devs[] = {
 		.name = "mt6359-auxadc",
 		.of_compatible = "mediatek,mt6357-auxadc"
 	}, {
+		.name = "mt6357-gauge",
+		.of_compatible = "mediatek,mt6357-gauge"
+	}, {
 		.name = "mt6357-regulator",
 	}, {
 		.name = "mt6357-rtc",
