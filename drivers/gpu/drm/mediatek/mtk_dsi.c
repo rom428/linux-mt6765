@@ -35,6 +35,7 @@
 #include "mtk_drm_drv.h"
 
 #define DSI_START		0x00
+#define VM_CMD_START			BIT(16)
 
 #define DSI_INTEN		0x08
 
@@ -44,6 +45,7 @@
 #define TE_RDY_INT_FLAG			BIT(2)
 #define VM_DONE_INT_FLAG		BIT(3)
 #define EXT_TE_RDY_INT_FLAG		BIT(4)
+#define VM_CMD_DONE_INT_FLAG		BIT(5)
 #define DSI_BUSY			BIT(31)
 
 #define DSI_CON_CTRL		0x10
@@ -143,7 +145,9 @@
 
 /* DSI_VM_CMD_CON */
 #define VM_CMD_EN			BIT(0)
+#define VM_LONG_PKT			BIT(1)
 #define TS_VFP_EN			BIT(5)
+#define VM_CMD_MAX_LEN			16
 
 /* DSI_SHADOW_DEBUG */
 #define FORCE_COMMIT			BIT(0)
@@ -196,6 +200,7 @@ struct mtk_dsi_driver_data {
 	bool has_size_ctl;
 	bool cmdq_long_packet_ctl;
 	bool support_per_frame_lp;
+	bool support_vm_cmd;
 };
 
 struct mtk_dsi {
@@ -1144,6 +1149,53 @@ static ssize_t mtk_dsi_host_send_cmd(struct mtk_dsi *dsi,
 		return 0;
 }
 
+/*
+ * Send a short write in the vertical front porch, without stopping the video.
+ * DSI_BUSY stays set while the video runs, so the interrupt handler cannot be
+ * used here: the interrupt stays masked and the status is polled.
+ */
+static int mtk_dsi_vm_cmd(struct mtk_dsi *dsi, const struct mipi_dsi_msg *msg)
+{
+	u32 reg = dsi->driver_data->reg_vm_cmd_off;
+	const u8 *tx_buf = msg->tx_buf;
+	u32 con = VM_CMD_EN | TS_VFP_EN | FIELD_PREP(DATA_ID, msg->type);
+	u32 val;
+	int ret, i;
+
+	if (msg->tx_len > 2) {
+		con |= VM_LONG_PKT | FIELD_PREP(DATA_0, msg->tx_len);
+
+		for (i = 0; i < msg->tx_len; i += 4) {
+			val = 0;
+			memcpy(&val, tx_buf + i, min_t(size_t, 4, msg->tx_len - i));
+			writel(val, dsi->regs + reg + 4 + i);
+		}
+	} else {
+		if (msg->tx_len > 0)
+			con |= FIELD_PREP(DATA_0, tx_buf[0]);
+		if (msg->tx_len > 1)
+			con |= FIELD_PREP(DATA_1, tx_buf[1]);
+	}
+
+	writel(con, dsi->regs + reg);
+
+	mtk_dsi_mask(dsi, DSI_INTSTA, VM_CMD_DONE_INT_FLAG, 0);
+	mtk_dsi_mask(dsi, DSI_START, VM_CMD_START, 0);
+	mtk_dsi_mask(dsi, DSI_START, VM_CMD_START, VM_CMD_START);
+
+	/* The next front porch is at most one frame away */
+	ret = readl_poll_timeout(dsi->regs + DSI_INTSTA, val,
+				 val & VM_CMD_DONE_INT_FLAG, 200, 100000);
+	if (ret)
+		dev_warn_ratelimited(dsi->host.dev,
+				     "command in video mode timed out\n");
+
+	mtk_dsi_mask(dsi, DSI_START, VM_CMD_START, 0);
+	mtk_dsi_mask(dsi, DSI_INTSTA, VM_CMD_DONE_INT_FLAG, 0);
+
+	return ret;
+}
+
 static ssize_t mtk_dsi_host_transfer(struct mipi_dsi_host *host,
 				     const struct mipi_dsi_msg *msg)
 {
@@ -1162,6 +1214,12 @@ static ssize_t mtk_dsi_host_transfer(struct mipi_dsi_host *host,
 		return -ENODEV;
 
 	dsi_mode = readl(dsi->regs + DSI_MODE_CTRL);
+
+	/* Stopping the video for a write corrupts the picture */
+	if ((dsi_mode & MODE) && dsi->driver_data->support_vm_cmd &&
+	    !MTK_DSI_HOST_IS_READ(msg->type) && msg->tx_len <= VM_CMD_MAX_LEN)
+		return mtk_dsi_vm_cmd(dsi, msg);
+
 	if (dsi_mode & MODE) {
 		mtk_dsi_stop(dsi);
 		ret = mtk_dsi_switch_to_cmd_mode(dsi, VM_DONE_INT_FLAG, 500);
@@ -1316,6 +1374,15 @@ static const struct mtk_dsi_driver_data mt2701_dsi_driver_data = {
 	.reg_shadow_dbg_off = 0x190
 };
 
+static const struct mtk_dsi_driver_data mt6765_dsi_driver_data = {
+	.reg_cmdq_off = 0x200,
+	.reg_vm_cmd_off = 0x130,
+	.reg_shadow_dbg_off = 0x190,
+	.has_shadow_ctl = true,
+	.has_size_ctl = true,
+	.support_vm_cmd = true,
+};
+
 static const struct mtk_dsi_driver_data mt8183_dsi_driver_data = {
 	.reg_cmdq_off = 0x200,
 	.reg_vm_cmd_off = 0x130,
@@ -1344,6 +1411,7 @@ static const struct mtk_dsi_driver_data mt8188_dsi_driver_data = {
 
 static const struct of_device_id mtk_dsi_of_match[] = {
 	{ .compatible = "mediatek,mt2701-dsi", .data = &mt2701_dsi_driver_data },
+	{ .compatible = "mediatek,mt6765-dsi", .data = &mt6765_dsi_driver_data },
 	{ .compatible = "mediatek,mt8173-dsi", .data = &mt8173_dsi_driver_data },
 	{ .compatible = "mediatek,mt8183-dsi", .data = &mt8183_dsi_driver_data },
 	{ .compatible = "mediatek,mt8186-dsi", .data = &mt8186_dsi_driver_data },
