@@ -135,6 +135,26 @@
 		};
 
 		/*
+		 * The bootloader also protects these areas from the GPU: its
+		 * reads return zero and its writes are dropped. The CPU can
+		 * use them, so nothing else shows that they are protected.
+		 */
+		gpu_protected0: memory@78000000 {
+			reg = <0x00 0x78000000 0x00 0x170000>;
+			no-map;
+		};
+
+		gpu_protected1: memory@7c000000 {
+			reg = <0x00 0x7c000000 0x00 0x400000>;
+			no-map;
+		};
+
+		gpu_protected2: memory@9f900000 {
+			reg = <0x00 0x9f900000 0x00 0x600000>;
+			no-map;
+		};
+
+		/*
 		 * Firmware memory of the Wi-Fi/BT subsystem (CONSYS), which can
 		 * only address it through a window aligned to 16 MiB.
 		 */
