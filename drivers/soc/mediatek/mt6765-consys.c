@@ -11,11 +11,12 @@
 #include <linux/bitfield.h>
 #include <linux/cleanup.h>
 #include <linux/clk.h>
+#include <linux/completion.h>
 #include <linux/delay.h>
 #include <linux/firmware.h>
+#include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
-#include <linux/ktime.h>
 #include <linux/mfd/mt6357/registers.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
@@ -90,13 +91,16 @@
 #define STP_START_MASK		GENMASK(7, 6)
 #define STP_START		0x80
 #define STP_TYPE		GENMASK(6, 4)
+#define STP_TYPE_BT		0
 #define STP_TYPE_WMT		4
 #define STP_LEN_HIGH		GENMASK(3, 0)
 #define STP_MAX_PAYLOAD		4095
 
 #define WMT_TIMEOUT_MS		2000
 #define WMT_CALIB_TIMEOUT_MS	10000
+#define WMT_BT_TIMEOUT_MS	4000
 #define WMT_MAX_CMD		21
+#define WMT_MAX_ANSWER		512
 
 #define PATCH_ADDR		0x0001c000
 #define PATCH_SKIP		2	/* checksum after the header */
@@ -152,9 +156,25 @@ struct mt6765_consys {
 	void *emi;
 	phys_addr_t emi_phys;
 
-	struct mutex lock;	/* protects users, the hardware and rx_buf */
+	struct mutex lock;	/* protects users, the hardware and commands */
 	unsigned int users;
+
+	/* Packet being received, only for the interrupt handler */
+	int irq;
+	size_t rx_pos;
+	size_t rx_len;
+	u8 rx_hdr[STP_HDR_LEN];
 	u8 rx_buf[STP_MAX_PAYLOAD];
+
+	/* Answer to the last command */
+	struct completion wmt_done;
+	bool wmt_wait;
+	size_t wmt_len;
+	u8 wmt_buf[WMT_MAX_ANSWER];
+
+	/* Only changed with the interrupt disabled */
+	mt6765_consys_bt_recv_t bt_recv;
+	void *bt_priv;
 };
 
 static void consys_rmw(void __iomem *reg, u32 mask, u32 val)
@@ -174,6 +194,7 @@ static void consys_btif_init(struct mt6765_consys *consys)
 	consys_rmw(btif + BTIF_FIFOCTRL, BTIF_CLEAR_TX, 0);
 	writel(BTIF_TRI_LVL_VAL, btif + BTIF_TRI_LVL);
 	consys_rmw(btif + BTIF_DMA_EN, BTIF_DMA_RXTX, BTIF_DMA_AUTORST);
+	consys->rx_pos = 0;
 	/* IIR only reports received data while its interrupt is enabled */
 	consys_rmw(btif + BTIF_IER, BTIF_IER_TX, BTIF_IER_RX);
 }
@@ -205,108 +226,133 @@ static int consys_btif_write(struct mt6765_consys *consys, const u8 *data,
 	return 0;
 }
 
-static int consys_btif_read(struct mt6765_consys *consys, u8 *data, size_t len,
-			    unsigned int timeout_ms)
+static bool consys_btif_rx_ready(struct mt6765_consys *consys)
 {
-	ktime_t end = ktime_add_ms(ktime_get(), timeout_ms);
-	bool expired = false;
-	size_t n = 0;
-
-	while (n < len) {
-		if ((readl(consys->btif + BTIF_LSR) & BTIF_LSR_RX_READY) ||
-		    (readl(consys->btif + BTIF_IIR) & BTIF_IIR_RX)) {
-			data[n++] = readb(consys->btif + BTIF_DATA);
-			continue;
-		}
-		/* Look for data once more after the time is over */
-		if (expired)
-			return -ETIMEDOUT;
-		expired = ktime_after(ktime_get(), end);
-		if (!expired)
-			usleep_range(20, 50);
-	}
-
-	return 0;
+	return (readl(consys->btif + BTIF_LSR) & BTIF_LSR_RX_READY) ||
+	       (readl(consys->btif + BTIF_IIR) & BTIF_IIR_RX);
 }
 
-/* Receive one packet into rx_buf, return its length and store its type */
-static int consys_stp_recv(struct mt6765_consys *consys, u8 *type,
-			   unsigned int timeout_ms)
+/* A whole packet is in rx_buf */
+static void consys_stp_packet(struct mt6765_consys *consys)
 {
-	u8 hdr[STP_HDR_LEN], crc[STP_CRC_LEN];
-	size_t len;
-	int i, ret;
+	switch (FIELD_GET(STP_TYPE, consys->rx_hdr[1])) {
+	case STP_TYPE_BT:
+		if (consys->bt_recv)
+			consys->bt_recv(consys->bt_priv, consys->rx_buf,
+					consys->rx_len);
+		break;
+	case STP_TYPE_WMT:
+		if (!READ_ONCE(consys->wmt_wait))
+			break;
+		consys->wmt_len = min(consys->rx_len, sizeof(consys->wmt_buf));
+		memcpy(consys->wmt_buf, consys->rx_buf, consys->wmt_len);
+		WRITE_ONCE(consys->wmt_wait, false);
+		complete(&consys->wmt_done);
+		break;
+	default:
+		/* The firmware may send log packets */
+		break;
+	}
+}
+
+static void consys_stp_byte(struct mt6765_consys *consys, u8 val)
+{
+	size_t pos = consys->rx_pos;
 
 	/* Skip what may be left between two packets */
-	for (i = 0; i < 64; i++) {
-		ret = consys_btif_read(consys, hdr, 1, timeout_ms);
-		if (ret)
-			return ret;
-		if ((hdr[0] & STP_START_MASK) == STP_START)
-			break;
+	if (!pos && (val & STP_START_MASK) != STP_START)
+		return;
+
+	if (pos < STP_HDR_LEN) {
+		consys->rx_hdr[pos] = val;
+		consys->rx_pos++;
+		if (consys->rx_pos < STP_HDR_LEN)
+			return;
+
+		consys->rx_len = FIELD_GET(STP_LEN_HIGH, consys->rx_hdr[1]) << 8 |
+				 consys->rx_hdr[2];
+		/* An empty packet has no CRC */
+		if (!consys->rx_len)
+			consys->rx_pos = 0;
+		return;
 	}
-	if (i == 64)
-		return -EPROTO;
 
-	ret = consys_btif_read(consys, hdr + 1, sizeof(hdr) - 1, 100);
-	if (ret)
-		return ret;
+	pos -= STP_HDR_LEN;
+	if (pos < consys->rx_len)
+		consys->rx_buf[pos] = val;
+	consys->rx_pos++;
+	if (pos + 1 < consys->rx_len + STP_CRC_LEN)
+		return;
 
-	*type = FIELD_GET(STP_TYPE, hdr[1]);
-	len = FIELD_GET(STP_LEN_HIGH, hdr[1]) << 8 | hdr[2];
-	if (!len)
-		return 0;
+	consys->rx_pos = 0;
+	consys_stp_packet(consys);
+}
 
-	ret = consys_btif_read(consys, consys->rx_buf, len, 200);
+static irqreturn_t consys_btif_irq(int irq, void *data)
+{
+	struct mt6765_consys *consys = data;
+	irqreturn_t ret = IRQ_NONE;
+
+	while (consys_btif_rx_ready(consys)) {
+		consys_stp_byte(consys, readb(consys->btif + BTIF_DATA));
+		ret = IRQ_HANDLED;
+	}
+
+	return ret;
+}
+
+static int consys_stp_send(struct mt6765_consys *consys, u8 type,
+			   const u8 *data, size_t len)
+{
+	u8 hdr[STP_HDR_LEN] = {
+		STP_START,
+		FIELD_PREP(STP_TYPE, type) | FIELD_PREP(STP_LEN_HIGH, len >> 8),
+		len,
+	};
+	static const u8 crc[STP_CRC_LEN];
+	int ret;
+
+	ret = consys_btif_write(consys, hdr, sizeof(hdr));
 	if (!ret)
-		ret = consys_btif_read(consys, crc, sizeof(crc), 100);
+		ret = consys_btif_write(consys, data, len);
+	if (!ret)
+		ret = consys_btif_write(consys, crc, sizeof(crc));
 
-	return ret ?: len;
+	return ret;
 }
 
 /*
  * Send a command to the processor and compare the start of the answer, which
- * stays in rx_buf. Return the length of the answer.
+ * stays in wmt_buf. Return the length of the answer.
  */
 static int consys_wmt_cmd(struct mt6765_consys *consys, const char *name,
 			  const u8 *cmd, size_t cmd_len, const u8 *expected,
 			  size_t expected_len, unsigned int timeout_ms)
 {
-	u8 pkt[STP_HDR_LEN + WMT_MAX_CMD + STP_CRC_LEN] = {
-		STP_START, FIELD_PREP(STP_TYPE, STP_TYPE_WMT), cmd_len,
-	};
-	int i, ret;
-	u8 type;
+	int ret;
 
-	if (WARN_ON(cmd_len > WMT_MAX_CMD))
-		return -EINVAL;
+	reinit_completion(&consys->wmt_done);
+	WRITE_ONCE(consys->wmt_wait, true);
 
-	memcpy(pkt + STP_HDR_LEN, cmd, cmd_len);
-	ret = consys_btif_write(consys, pkt,
-				STP_HDR_LEN + cmd_len + STP_CRC_LEN);
-	if (ret)
-		goto err;
-
-	/* The firmware may send log packets before the answer */
-	for (i = 0; i < 8; i++) {
-		ret = consys_stp_recv(consys, &type, timeout_ms);
-		if (ret < 0)
-			goto err;
-		if (!ret || type != STP_TYPE_WMT)
-			continue;
-
-		if (ret < expected_len ||
-		    memcmp(consys->rx_buf, expected, expected_len)) {
-			dev_err(consys->dev, "%s: unexpected answer %*ph\n",
-				name, min(ret, 16), consys->rx_buf);
-			return -EPROTO;
-		}
+	ret = consys_stp_send(consys, STP_TYPE_WMT, cmd, cmd_len);
+	if (!ret && !wait_for_completion_timeout(&consys->wmt_done,
+						 msecs_to_jiffies(timeout_ms)))
+		ret = -ETIMEDOUT;
+	WRITE_ONCE(consys->wmt_wait, false);
+	if (ret) {
+		dev_err(consys->dev, "%s failed: %d\n", name, ret);
 		return ret;
 	}
-	ret = -EPROTO;
-err:
-	dev_err(consys->dev, "%s failed: %d\n", name, ret);
-	return ret;
+
+	if (consys->wmt_len < expected_len ||
+	    memcmp(consys->wmt_buf, expected, expected_len)) {
+		dev_err(consys->dev, "%s: unexpected answer %*ph\n", name,
+			(int)min_t(size_t, consys->wmt_len, 16),
+			consys->wmt_buf);
+		return -EPROTO;
+	}
+
+	return consys->wmt_len;
 }
 
 #define consys_wmt(consys, name, cmd, expected, timeout_ms)		\
@@ -396,15 +442,15 @@ static int consys_init_radio(struct mt6765_consys *consys)
 		return ret;
 	if (ret >= 9)
 		dev_info(consys->dev, "radio MT%04x, version 0x%04x\n",
-			 get_unaligned_le16(consys->rx_buf + 7),
-			 get_unaligned_le16(consys->rx_buf + 5));
+			 get_unaligned_le16(consys->wmt_buf + 7),
+			 get_unaligned_le16(consys->wmt_buf + 5));
 
 	/* The answer has a variable length, the status is in its fifth byte */
 	ret = consys_wmt(consys, "radio calibration", calib,
 			 ((const u8[]){ 0x02, 0x14 }), WMT_CALIB_TIMEOUT_MS);
 	if (ret < 0)
 		return ret;
-	if (ret < 6 || consys->rx_buf[4]) {
+	if (ret < 6 || consys->wmt_buf[4]) {
 		dev_err(consys->dev, "radio calibration failed\n");
 		return -EIO;
 	}
@@ -577,6 +623,7 @@ static int consys_hw_on(struct mt6765_consys *consys)
 	udelay(10);
 
 	consys_btif_init(consys);
+	enable_irq(consys->irq);
 	ret = consys_start_mcu(consys);
 	if (!ret)
 		ret = consys_load_patch(consys);
@@ -588,6 +635,7 @@ static int consys_hw_on(struct mt6765_consys *consys)
 	return 0;
 
 err_domain:
+	disable_irq(consys->irq);
 	reset_control_assert(consys->mcu_rst);
 	consys_rmw(consys->btif + BTIF_IER, BTIF_IER_RX | BTIF_IER_TX, 0);
 	pm_runtime_put_sync(mcu_dev);
@@ -602,12 +650,35 @@ err_clk:
 
 static void consys_hw_off(struct mt6765_consys *consys)
 {
+	disable_irq(consys->irq);
 	reset_control_assert(consys->mcu_rst);
 	consys_rmw(consys->btif + BTIF_IER, BTIF_IER_RX | BTIF_IER_TX, 0);
 	pm_runtime_put_sync(&consys->mcu_pdev->dev);
 	regmap_update_bits(consys->pmic, MT6357_DCXO_CW00, DCXO_XO_WCN_MASK, 0);
 	consys_disable_supplies(consys);
 	clk_disable_unprepare(consys->btif_clk);
+}
+
+static int consys_get_power(struct mt6765_consys *consys)
+{
+	int ret;
+
+	if (!consys->users) {
+		ret = consys_hw_on(consys);
+		if (ret)
+			return ret;
+	}
+	consys->users++;
+
+	return 0;
+}
+
+static void consys_put_power(struct mt6765_consys *consys)
+{
+	if (WARN_ON(!consys->users))
+		return;
+	if (!--consys->users)
+		consys_hw_off(consys);
 }
 
 /**
@@ -621,18 +692,9 @@ static void consys_hw_off(struct mt6765_consys *consys)
  */
 int mt6765_consys_power_on(struct mt6765_consys *consys)
 {
-	int ret;
-
 	guard(mutex)(&consys->lock);
 
-	if (!consys->users) {
-		ret = consys_hw_on(consys);
-		if (ret)
-			return ret;
-	}
-	consys->users++;
-
-	return 0;
+	return consys_get_power(consys);
 }
 EXPORT_SYMBOL_GPL(mt6765_consys_power_on);
 
@@ -646,12 +708,104 @@ void mt6765_consys_power_off(struct mt6765_consys *consys)
 {
 	guard(mutex)(&consys->lock);
 
-	if (WARN_ON(!consys->users))
-		return;
-	if (!--consys->users)
-		consys_hw_off(consys);
+	consys_put_power(consys);
 }
 EXPORT_SYMBOL_GPL(mt6765_consys_power_off);
+
+static void consys_set_bt_recv(struct mt6765_consys *consys,
+			       mt6765_consys_bt_recv_t recv, void *priv)
+{
+	disable_irq(consys->irq);
+	consys->bt_recv = recv;
+	consys->bt_priv = priv;
+	enable_irq(consys->irq);
+}
+
+static int consys_bt_enable(struct mt6765_consys *consys, bool enable)
+{
+	static const u8 ok[] = { 0x02, 0x06, 0x01, 0x00, 0x00 };
+	const u8 cmd[] = { 0x01, 0x06, 0x02, 0x00, STP_TYPE_BT, enable };
+	int ret;
+
+	ret = consys_wmt(consys, enable ? "Bluetooth on" : "Bluetooth off",
+			 cmd, ok, WMT_BT_TIMEOUT_MS);
+
+	return min(ret, 0);
+}
+
+/**
+ * mt6765_consys_bt_open - power on and start the Bluetooth function
+ * @consys: driver data of the CONSYS, the parent of the Bluetooth device
+ * @recv: called with the received data, from a threaded interrupt handler
+ * @priv: first argument of @recv
+ *
+ * Return: 0 or a negative error code.
+ */
+int mt6765_consys_bt_open(struct mt6765_consys *consys,
+			  mt6765_consys_bt_recv_t recv, void *priv)
+{
+	int ret;
+
+	guard(mutex)(&consys->lock);
+
+	if (consys->bt_recv)
+		return -EBUSY;
+
+	ret = consys_get_power(consys);
+	if (ret)
+		return ret;
+
+	consys_set_bt_recv(consys, recv, priv);
+	ret = consys_bt_enable(consys, true);
+	if (ret) {
+		consys_set_bt_recv(consys, NULL, NULL);
+		consys_put_power(consys);
+	}
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mt6765_consys_bt_open);
+
+/**
+ * mt6765_consys_bt_close - undo mt6765_consys_bt_open()
+ * @consys: driver data of the CONSYS
+ *
+ * There must be no mt6765_consys_bt_send() running. The receive function is
+ * not called any more after this returns.
+ */
+void mt6765_consys_bt_close(struct mt6765_consys *consys)
+{
+	guard(mutex)(&consys->lock);
+
+	if (WARN_ON(!consys->bt_recv))
+		return;
+
+	consys_bt_enable(consys, false);
+	consys_set_bt_recv(consys, NULL, NULL);
+	consys_put_power(consys);
+}
+EXPORT_SYMBOL_GPL(mt6765_consys_bt_close);
+
+/**
+ * mt6765_consys_bt_send - send data to the Bluetooth function
+ * @consys: driver data of the CONSYS
+ * @data: one HCI packet, with its type in the first byte
+ * @len: number of bytes
+ *
+ * May sleep. Only one call at a time, between open and close: nothing else
+ * uses the BTIF while the Bluetooth function is on.
+ *
+ * Return: 0 or a negative error code.
+ */
+int mt6765_consys_bt_send(struct mt6765_consys *consys, const u8 *data,
+			  size_t len)
+{
+	if (!len || len > STP_MAX_PAYLOAD)
+		return -EINVAL;
+
+	return consys_stp_send(consys, STP_TYPE_BT, data, len);
+}
+EXPORT_SYMBOL_GPL(mt6765_consys_bt_send);
 
 /**
  * mt6765_consys_load_emi - load a part of a firmware to the shared memory
@@ -831,6 +985,8 @@ static int mt6765_consys_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	init_completion(&consys->wmt_done);
+
 	consys->mcu = devm_platform_ioremap_resource_byname(pdev, "mcu");
 	if (IS_ERR(consys->mcu))
 		return PTR_ERR(consys->mcu);
@@ -884,9 +1040,20 @@ static int mt6765_consys_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret,
 				     "failed to attach the power domain\n");
 
+	consys->irq = platform_get_irq(pdev, 0);
+	if (consys->irq < 0)
+		return consys->irq;
+	ret = devm_request_threaded_irq(dev, consys->irq, NULL, consys_btif_irq,
+					IRQF_ONESHOT | IRQF_NO_AUTOEN,
+					dev_name(dev), consys);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "failed to request the interrupt\n");
+
 	platform_set_drvdata(pdev, consys);
 
-	return 0;
+	/* The Bluetooth function only exists behind the BTIF */
+	return devm_of_platform_populate(dev);
 }
 
 /* The state of the subsystem does not survive without its power domain */
