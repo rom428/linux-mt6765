@@ -9,6 +9,7 @@
 /dts-v1/;
 
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/iio/adc/mediatek,mt6357-auxadc.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/mediatek,mt6765-pinfunc.h>
@@ -302,12 +303,13 @@
 	pinctrl-0 = <&i2c5_pins>;
 	pinctrl-names = "default";
 
-	charger@6b {
+	charger: charger@6b {
 		compatible = "ti,bq25601";
 		reg = <0x6b>;
 		monitored-battery = <&bateria>;
 		input-current-limit-microamp = <1000000>;
 		input-voltage-limit-microvolt = <4600000>;
+		ti,external-gauge;
 	};
 };
 
@@ -334,6 +336,13 @@
 	interrupt-parent = <&pio>;
 	interrupts = <144 IRQ_TYPE_LEVEL_HIGH>;
 	#interrupt-cells = <2>;
+
+	fuel-gauge {
+		compatible = "mediatek,mt6357-gauge";
+		io-channels = <&pmic_adc MT6357_AUXADC_BATADC>;
+		monitored-battery = <&bateria>;
+		power-supplies = <&charger>;
+	};
 };
 
 &mt6357_vdram_reg {
@@ -607,6 +616,18 @@
 		constant-charge-voltage-max-microvolt = <4208000>;
 		precharge-current-microamp = <180000>;
 		charge-term-current-microamp = <180000>;
+		charge-full-design-microamp-hours = <4982000>;
+		voltage-min-design-microvolt = <3400000>;
+		factory-internal-resistance-micro-ohms = <107500>;
+		/* The vendor has tables for four batteries, this is the first */
+		ocv-capacity-celsius = <25>;
+		ocv-capacity-table-0 = <4370000 100>, <4314852 95>, <4257763 90>, <4200070 85>,
+			<4143904 80>, <4090930 75>, <4041972 70>, <3998239 65>,
+			<3955636 60>, <3895705 55>, <3862250 50>, <3837513 45>,
+			<3817581 40>, <3801815 35>, <3786169 30>, <3764148 25>,
+			<3744059 20>, <3716586 15>, <3693161 10>, <3689627 8>,
+			<3677411 6>, <3646629 5>, <3598710 4>, <3533952 3>,
+			<3440510 2>, <3278916 1>, <2990000 0>;
 	};
 };
 
