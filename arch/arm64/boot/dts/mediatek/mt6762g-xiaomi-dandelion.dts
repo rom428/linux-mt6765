@@ -155,6 +155,21 @@
 		};
 
 		/*
+		 * The display works without the IOMMU, so each framebuffer has to
+		 * be contiguous. A compositor needs about 25 MiB while it turns
+		 * the screen on, which leaves little of the default 32 MiB. The
+		 * GPU can reach the whole range below.
+		 */
+		linux,cma {
+			compatible = "shared-dma-pool";
+			size = <0x00 0x8000000>;
+			alignment = <0x00 0x400000>;
+			alloc-ranges = <0x00 0xa0000000 0x00 0x10000000>;
+			linux,cma-default;
+			reusable;
+		};
+
+		/*
 		 * Firmware memory of the Wi-Fi/BT subsystem (CONSYS), which can
 		 * only address it through a window aligned to 16 MiB.
 		 */
