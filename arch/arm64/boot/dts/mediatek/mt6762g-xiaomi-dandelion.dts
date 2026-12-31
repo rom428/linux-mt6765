@@ -288,6 +288,12 @@
 	status = "okay";
 };
 
+/* Holding the power button resets the phone, also when the system hangs */
+&mt6357_keys {
+	mediatek,long-press-mode = <1>;
+	power-off-time-sec = <0>;
+};
+
 &mt6357_pmic {
 	interrupt-controller;
 	interrupt-parent = <&pio>;
