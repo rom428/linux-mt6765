@@ -28,6 +28,10 @@ properties:
       - const: misc-on
       - const: btif
 
+  interrupts:
+    maxItems: 1
+    description: Interrupt of the BTIF
+
   clocks:
     maxItems: 1
 
@@ -56,6 +60,17 @@ properties:
   vcn33-bt-supply: true
   vcn33-wifi-supply: true
 
+  bluetooth:
+    type: object
+    additionalProperties: false
+
+    properties:
+      compatible:
+        const: mediatek,mt6765-bluetooth
+
+    required:
+      - compatible
+
   processor:
     type: object
     additionalProperties: false
@@ -71,6 +86,7 @@ required:
   - compatible
   - reg
   - reg-names
+  - interrupts
   - clocks
   - clock-names
   - resets
@@ -88,6 +104,7 @@ additionalProperties: false
 examples:
   - |
     #include <dt-bindings/clock/mt6765-clk.h>
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
     #include <dt-bindings/power/mediatek,mt6765-power.h>
     #include <dt-bindings/reset/mediatek,mt6765-resets.h>
 
@@ -102,6 +119,7 @@ examples:
                   <0 0x180c1000 0 0x1000>,
                   <0 0x1100c000 0 0x1000>;
             reg-names = "mcu", "top-misc", "misc-on", "btif";
+            interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>;
             clocks = <&infracfg CLK_IFR_BTIF>;
             clock-names = "btif";
             resets = <&watchdog MT6765_TOPRGU_CONN_MCU_RST>;
@@ -112,6 +130,10 @@ examples:
             vcn28-supply = <&mt6357_vcn28_reg>;
             vcn33-bt-supply = <&mt6357_vcn33_bt_reg>;
             vcn33-wifi-supply = <&mt6357_vcn33_wifi_reg>;
+
+            bluetooth {
+                compatible = "mediatek,mt6765-bluetooth";
+            };
 
             processor {
                 power-domains = <&spm MT6765_POWER_DOMAIN_CONN>;
