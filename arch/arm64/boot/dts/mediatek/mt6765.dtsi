@@ -656,11 +656,15 @@
 			status = "disabled";
 		};
 
-		i2c2: i2c@11009000 {
+		/*
+		 * i2c2, i2c3, i2c4 and i2c6 are shared with other processors:
+		 * the CPU has to use its own channel, 0x100 after the base.
+		 */
+		i2c2: i2c@11009100 {
 			compatible = "mediatek,mt6765-i2c",
 				     "mediatek,mt8183-i2c";
-			reg = <0 0x11009000 0 0x1000>,
-				  <0 0x11000180 0 0x0180>;
+			reg = <0 0x11009100 0 0x0f00>,
+			      <0 0x11000180 0 0x0080>;
 
 			interrupts = <GIC_SPI 86 IRQ_TYPE_LEVEL_LOW>;
 
@@ -693,11 +697,11 @@
 			status = "disabled";
 		};
 
-		i2c3: i2c@1100f000 {
+		i2c3: i2c@1100f100 {
 			compatible = "mediatek,mt6765-i2c",
 				     "mediatek,mt8183-i2c";
-			reg = <0 0x1100f000 0 0x1000>,
-			      <0 0x11000300 0 0x0100>;
+			reg = <0 0x1100f100 0 0x0f00>,
+			      <0 0x11000300 0 0x0080>;
 
 			interrupts = <GIC_SPI 87 IRQ_TYPE_LEVEL_LOW>;
 
@@ -730,11 +734,11 @@
 			status = "disabled";
 		};
 
-		i2c4: i2c@11011000 {
+		i2c4: i2c@11011100 {
 			compatible = "mediatek,mt6765-i2c",
 				     "mediatek,mt8183-i2c";
-			reg = <0 0x11011000 0 0x1000>,
-			      <0 0x11000400 0 0x0180>;
+			reg = <0 0x11011100 0 0x0f00>,
+			      <0 0x11000400 0 0x0080>;
 
 			interrupts = <GIC_SPI 88 IRQ_TYPE_LEVEL_LOW>;
 
@@ -821,10 +825,10 @@
 			status = "disabled";
 		};
 
-		i2c6: i2c@1100d000 {
+		i2c6: i2c@1100d100 {
 			compatible = "mediatek,mt6765-i2c",
 				     "mediatek,mt8183-i2c";
-			reg = <0 0x1100d000 0 0x1000>,
+			reg = <0 0x1100d100 0 0x0f00>,
 			      <0 0x11000600 0 0x0080>;
 
 			interrupts = <GIC_SPI 131 IRQ_TYPE_LEVEL_LOW>;
