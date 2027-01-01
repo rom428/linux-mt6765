@@ -297,7 +297,29 @@
 	status = "okay";
 };
 
-/* Front camera */
+/* Front camera: its two data lanes are on the lanes 1 and 3 of CSI2 */
+&mipi_csi2 {
+	status = "okay";
+};
+
+&seninf {
+	phys = <&mipi_csi2>;
+	phy-names = "csi2";
+	status = "okay";
+};
+
+&seninf_csi2 {
+	seninf_front_camera: endpoint {
+		clock-lanes = <2>;
+		data-lanes = <1 3>;
+		remote-endpoint = <&front_camera_out>;
+	};
+};
+
+&camsv1 {
+	status = "okay";
+};
+
 &i2c4 {
 	clock-frequency = <400000>;
 	pinctrl-0 = <&i2c4_pins>;
@@ -317,13 +339,11 @@
 		pinctrl-0 = <&front_camera_pins>;
 		pinctrl-names = "default";
 		orientation = <0>;
-		/* Nothing receives the image yet */
-		status = "disabled";
-
 		port {
 			front_camera_out: endpoint {
 				data-lanes = <1 2>;
 				link-frequencies = /bits/ 64 <448500000 224250000>;
+				remote-endpoint = <&seninf_front_camera>;
 			};
 		};
 	};
