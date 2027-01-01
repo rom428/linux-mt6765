@@ -469,7 +469,9 @@ static int mtk_camsv_probe(struct platform_device *pdev)
 	pm_runtime_set_autosuspend_delay(dev, MTK_CAMSV_AUTOSUSPEND_DELAY_MS);
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_set_suspended(dev);
-	devm_pm_runtime_enable(dev);
+	ret = devm_pm_runtime_enable(dev);
+	if (ret)
+		return ret;
 
 	/* Initialize the v4l2 common part */
 	return mtk_cam_dev_init(cam_dev);
@@ -477,13 +479,8 @@ static int mtk_camsv_probe(struct platform_device *pdev)
 
 static void mtk_camsv_remove(struct platform_device *pdev)
 {
-	struct device *dev = &pdev->dev;
-	struct mtk_cam_dev *cam_dev = dev_get_drvdata(dev);
-
-	mtk_cam_dev_cleanup(cam_dev);
-	pm_runtime_dont_use_autosuspend(cam_dev->dev);
-	pm_runtime_disable(cam_dev->dev);
-
+	/* devm disables the runtime PM */
+	mtk_cam_dev_cleanup(platform_get_drvdata(pdev));
 }
 
 #ifdef CONFIG_PM
