@@ -668,6 +668,22 @@ static int camsv_disable_streams(struct v4l2_subdev *sd,
 	return 0;
 }
 
+static int mtk_cam_subscribe_event(struct v4l2_subdev *sd, struct v4l2_fh *fh,
+				   struct v4l2_event_subscription *sub)
+{
+	/* The start of frame interrupt is only enabled without the FBC */
+	if (sub->type != V4L2_EVENT_FRAME_SYNC || sub->id ||
+	    to_mtk_cam_dev(sd)->conf->has_fbc)
+		return -EINVAL;
+
+	return v4l2_event_subscribe(fh, sub, 4, NULL);
+}
+
+static const struct v4l2_subdev_core_ops mtk_cam_subdev_core_ops = {
+	.subscribe_event = mtk_cam_subscribe_event,
+	.unsubscribe_event = v4l2_event_subdev_unsubscribe,
+};
+
 static const struct v4l2_subdev_pad_ops mtk_cam_subdev_pad_ops = {
 	.enum_mbus_code = mtk_cam_enum_mbus_code,
 	.set_fmt = mtk_cam_set_fmt,
@@ -678,6 +694,7 @@ static const struct v4l2_subdev_pad_ops mtk_cam_subdev_pad_ops = {
 };
 
 static const struct v4l2_subdev_ops mtk_cam_subdev_ops = {
+	.core = &mtk_cam_subdev_core_ops,
 	.pad = &mtk_cam_subdev_pad_ops,
 };
 
@@ -724,7 +741,8 @@ static int mtk_cam_v4l2_register(struct mtk_cam_dev *cam)
 	cam->subdev.entity.function = MEDIA_ENT_F_PROC_VIDEO_PIXEL_FORMATTER;
 	cam->subdev.entity.ops = &mtk_cam_media_entity_ops;
 	cam->subdev.internal_ops = &mtk_cam_internal_ops;
-	cam->subdev.flags = V4L2_SUBDEV_FL_HAS_DEVNODE;
+	cam->subdev.flags = V4L2_SUBDEV_FL_HAS_DEVNODE |
+			    V4L2_SUBDEV_FL_HAS_EVENTS;
 	strscpy(cam->subdev.name, dev_name(dev), sizeof(cam->subdev.name));
 	v4l2_set_subdevdata(&cam->subdev, cam);
 

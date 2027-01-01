@@ -17,6 +17,8 @@
 #include <linux/platform_device.h>
 #include <linux/property.h>
 
+#include <media/v4l2-event.h>
+
 #include "mtk_camsv.h"
 #include "mtk_camsv_hw.h"
 #include "mtk_camsv_reg.h"
@@ -285,6 +287,17 @@ void mtk_camsv_setup(struct mtk_cam_dev *cam_dev, unsigned int count,
 			  CAMSV_MODULE_EN_IMGO_EN);
 }
 
+/* Tell the user that a frame starts, with the sequence its buffer will have */
+static void mtk_camsv_frame_start(struct mtk_cam_dev *cam_dev)
+{
+	struct v4l2_event event = {
+		.type = V4L2_EVENT_FRAME_SYNC,
+		.u.frame_sync.frame_sequence = cam_dev->sequence + 1,
+	};
+
+	v4l2_event_queue(cam_dev->subdev.devnode, &event);
+}
+
 /*
  * Without the FBC the hardware writes every frame, always to the address that
  * it finds when the frame starts. Keep the last buffer until there is another
@@ -330,6 +343,9 @@ static irqreturn_t isp_irq_camsv(int irq, void *data)
 	if (!cam_dev->conf->has_fbc) {
 		if (irq_status & CAMSV_IRQ_PASS1_DON)
 			mtk_camsv_frame_done(cam_dev, irq_status & CAMSV_IRQ_SOF);
+		/* After the previous frame, when both come together */
+		if (irq_status & CAMSV_IRQ_SOF)
+			mtk_camsv_frame_start(cam_dev);
 		return IRQ_HANDLED;
 	}
 
