@@ -15,6 +15,7 @@
 #include <linux/err.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
+#include <linux/limits.h>
 #include <linux/math64.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
@@ -73,11 +74,22 @@
 #define GC5035_DATA_LANES		2
 #define GC5035_BITS_PER_SAMPLE		10
 
+/* The supply can be shared with a sensor that needs another voltage */
+#define GC5035_DVDD_UV			1200000
+#define GC5035_DVDD_TRIES		15
+
 /* In the order the sensor wants them to come up */
-static const char * const gc5035_supply_names[] = {
-	"dovdd",
-	"dvdd",
-	"avdd",
+enum {
+	GC5035_DOVDD,
+	GC5035_DVDD,
+	GC5035_AVDD,
+	GC5035_NUM_SUPPLIES,
+};
+
+static const char * const gc5035_supply_names[GC5035_NUM_SUPPLIES] = {
+	[GC5035_DOVDD] = "dovdd",
+	[GC5035_DVDD] = "dvdd",
+	[GC5035_AVDD] = "avdd",
 };
 
 static const s64 gc5035_link_freqs[] = {
@@ -572,7 +584,24 @@ static u64 gc5035_pixel_rate(const struct gc5035_mode *mode)
 static int gc5035_power_on(struct device *dev)
 {
 	struct gc5035 *gc5035 = to_gc5035(dev_get_drvdata(dev));
+	struct regulator *dvdd = gc5035->supplies[GC5035_DVDD].consumer;
 	int i, ret;
+
+	/*
+	 * A sensor that shares the supply but needs another voltage keeps it
+	 * until it suspends, some time after its stream stops.
+	 */
+	for (i = 0; i < GC5035_DVDD_TRIES; i++) {
+		ret = regulator_set_voltage(dvdd, GC5035_DVDD_UV,
+					    GC5035_DVDD_UV);
+		if (!ret)
+			break;
+		msleep(100);
+	}
+	if (ret) {
+		dev_err(dev, "failed to set the voltage of dvdd: %d\n", ret);
+		return ret;
+	}
 
 	/*
 	 * regulator_bulk_enable() gives no ordering guarantee, so enable the
@@ -605,6 +634,7 @@ err_reset:
 err_supplies:
 	while (i--)
 		regulator_disable(gc5035->supplies[i].consumer);
+	regulator_set_voltage(dvdd, 0, INT_MAX);
 
 	return ret;
 }
@@ -618,6 +648,8 @@ static int gc5035_power_off(struct device *dev)
 	gpiod_set_value_cansleep(gc5035->reset_gpio, 1);
 	for (i = ARRAY_SIZE(gc5035->supplies) - 1; i >= 0; i--)
 		regulator_disable(gc5035->supplies[i].consumer);
+	/* Other sensors can now use another voltage */
+	regulator_set_voltage(gc5035->supplies[GC5035_DVDD].consumer, 0, INT_MAX);
 
 	return 0;
 }
