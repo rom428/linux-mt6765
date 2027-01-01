@@ -458,6 +458,8 @@ static int mtk_cam_vb2_start_streaming(struct vb2_queue *vq,
 	if (ret)
 		goto fail_no_stream;
 
+	cam->streaming = true;
+
 	return 0;
 
 fail_no_stream:
@@ -477,6 +479,8 @@ static void mtk_cam_vb2_stop_streaming(struct vb2_queue *vq)
 	struct mtk_cam_dev *cam = vb2_get_drv_priv(vq);
 	struct mtk_cam_video_device *vdev =
 		vb2_queue_to_mtk_cam_video_device(vq);
+
+	cam->streaming = false;
 
 	/* Disable CMOS and VF */
 	mtk_camsv_cmos_vf_hw_disable(cam);
