@@ -40,12 +40,13 @@ static const struct mtk_cam_conf camsv_conf = {
 		CAMSV_IMGO_SV_CON2_FIFO_PREP_PRI_THRL_MASK) |
 		((0x2 << CAMSV_IMGO_SV_CON2_FIFO_PREP_PRI_THRH_SHIFT) |
 		CAMSV_IMGO_SV_CON2_FIFO_PREP_PRI_THRH_MASK),
+	.desc = &mtk_cam_mt8365_desc,
 	.has_fbc = true,
 	.needs_iommu = true,
 };
 
 static const struct mtk_cam_conf camsv_6765_conf = {
-	.tg_sen_mode = CAMSV_TG_SEN_MODE_DBL_DATA_BUS_EN,
+	.tg_sen_mode = 0, /* the SENINF sends one pixel per clock */
 	.module_en = CAMSV_MODULE_EN_DB_EN | CAMSV_MODULE_EN_TG_EN,
 	.imgo_con = FIELD_PREP_CONST(CAMSV_IMGO_SV_CON_MAX_BURST_LEN_MASK, 0x8) |
 		    FIELD_PREP_CONST(CAMSV_IMGO_SV_CON_FIFO_SIZE_MASK, 0x80),
@@ -53,6 +54,7 @@ static const struct mtk_cam_conf camsv_6765_conf = {
 	.img0_offset = 0x220,
 	.tg_offset = 0x4f0,
 	.img0_shift = 0x8,
+	.desc = &mtk_cam_mt6765_desc,
 };
 
 static u32 mtk_camsv_read(struct mtk_cam_dev *priv, u32 reg)
@@ -219,10 +221,10 @@ void mtk_camsv_fbc_inc(struct mtk_cam_dev *cam_dev)
 }
 
 void mtk_camsv_setup(struct mtk_cam_dev *cam_dev, unsigned int count,
-		     u32 w, u32 h, u32 bpl, u32 mbus_fmt)
+		     u32 w, u32 h, u32 bpl,
+		     const struct mtk_cam_format_info *fmtinfo)
 {
 	const struct mtk_cam_conf *conf = cam_dev->conf;
-	const struct mtk_cam_format_info *fmtinfo;
 	struct mtk_cam_dev_buffer *buf;
 	unsigned long flags;
 	unsigned int i;
@@ -234,8 +236,6 @@ void mtk_camsv_setup(struct mtk_cam_dev *cam_dev, unsigned int count,
 
 	for (i = 0; i < count; i++)
 		mtk_camsv_fbc_inc(cam_dev);
-
-	fmtinfo = mtk_cam_format_info_by_code(mbus_fmt);
 
 	mtk_camsv_tg_write(cam_dev, CAMSV_TG_SEN_MODE, conf->tg_sen_mode);
 

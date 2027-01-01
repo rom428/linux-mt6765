@@ -41,8 +41,6 @@ struct mtk_cam_format_info {
 	u32 imgo_stride;
 };
 
-const struct mtk_cam_format_info *mtk_cam_format_info_by_code(u32 code);
-
 
 struct mtk_cam_dev_buffer {
 	struct vb2_v4l2_buffer v4l2_buf;
@@ -54,11 +52,15 @@ struct mtk_cam_dev_buffer {
  * struct mtk_cam_vdev_desc - MTK camera device descriptor
  * @num_fmts: the number of supported node formats
  * @fmts: supported format
+ * @infos: how the bus formats are written to the memory
+ * @num_infos: the number of entries of @infos
  * @frmsizes: supported V4L2 frame size number
  */
 struct mtk_cam_vdev_desc {
 	u8 num_fmts;
 	const u32 *fmts;
+	const struct mtk_cam_format_info *infos;
+	unsigned int num_infos;
 	const struct v4l2_frmsizeenum *frmsizes;
 };
 
@@ -138,6 +140,7 @@ struct mtk_cam_dev {
  * @img0_offset: same, for the IMG0 registers
  * @tg_offset: same, for the TG registers
  * @img0_shift: how much further the IMG0 registers after the address are
+ * @desc: the formats of the video device
  * @has_fbc: the hardware counts the free buffers and drops frames by itself
  * @needs_iommu: wait for the IOMMU before probing
  */
@@ -150,9 +153,13 @@ struct mtk_cam_conf {
 	u32 img0_offset;
 	u32 tg_offset;
 	u32 img0_shift;
+	const struct mtk_cam_vdev_desc *desc;
 	bool has_fbc;
 	bool needs_iommu;
 };
+
+extern const struct mtk_cam_vdev_desc mtk_cam_mt6765_desc;
+extern const struct mtk_cam_vdev_desc mtk_cam_mt8365_desc;
 
 int mtk_cam_dev_init(struct mtk_cam_dev *cam_dev);
 void mtk_cam_dev_cleanup(struct mtk_cam_dev *cam_dev);

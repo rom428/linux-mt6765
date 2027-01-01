@@ -219,14 +219,42 @@ static const struct mtk_cam_format_info mtk_cam_format_info[] = {
 	},
 };
 
+/* The sensor data is always 10 bits wide. It is rounded down for 8 bits. */
+#define MT6765_RAW(_order, _depth, _bpp, _pak) {			\
+	.fourcc = V4L2_PIX_FMT_##_order##_depth,			\
+	.code = MEDIA_BUS_FMT_##_order##10_1X10,			\
+	.bpp = _bpp,							\
+	.w_factor = 1,							\
+	.module_en_pak = CAMSV_MODULE_EN_PAK_EN,			\
+	.pak = _pak,							\
+	.fmt_sel = CAMSV_FMT_SEL_TG1_FMT_RAW_8,				\
+	.imgo_stride = CAMSV_IMGO_SV_STRIDE_BUS_SIZE_EN |		\
+		       CAMSV_IMGO_SV_STRIDE_BUS_SIZE_32,		\
+}
+
+#define MT6765_RAW10(_order)						\
+	MT6765_RAW(_order, 10, 16, MT6765_PAK_RAW_10 | MT6765_PAK_UNPACKED)
+#define MT6765_RAW8(_order)						\
+	MT6765_RAW(_order, 8, 8, MT6765_PAK_RAW_8)
+
+static const struct mtk_cam_format_info mt6765_format_info[] = {
+	MT6765_RAW10(SBGGR),
+	MT6765_RAW10(SGBRG),
+	MT6765_RAW10(SGRBG),
+	MT6765_RAW10(SRGGB),
+	MT6765_RAW8(SBGGR),
+	MT6765_RAW8(SGBRG),
+	MT6765_RAW8(SGRBG),
+	MT6765_RAW8(SRGGB),
+};
+
 static const struct mtk_cam_format_info *
-mtk_cam_format_info_by_fourcc(u32 fourcc)
+mtk_cam_format_info_by_fourcc(const struct mtk_cam_vdev_desc *desc, u32 fourcc)
 {
 	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(mtk_cam_format_info); ++i) {
-		const struct mtk_cam_format_info *info =
-			&mtk_cam_format_info[i];
+	for (i = 0; i < desc->num_infos; ++i) {
+		const struct mtk_cam_format_info *info = &desc->infos[i];
 
 		if (info->fourcc == fourcc)
 			return info;
@@ -235,14 +263,13 @@ mtk_cam_format_info_by_fourcc(u32 fourcc)
 	return NULL;
 }
 
-const struct mtk_cam_format_info *
-mtk_cam_format_info_by_code(u32 code)
+static const struct mtk_cam_format_info *
+mtk_cam_format_info_by_code(const struct mtk_cam_vdev_desc *desc, u32 code)
 {
 	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(mtk_cam_format_info); ++i) {
-		const struct mtk_cam_format_info *info =
-			&mtk_cam_format_info[i];
+	for (i = 0; i < desc->num_infos; ++i) {
+		const struct mtk_cam_format_info *info = &desc->infos[i];
 
 		if (info->code == code)
 			return info;
@@ -294,7 +321,8 @@ static void mtk_cam_dev_load_default_fmt(struct mtk_cam_dev *cam)
 	fmt->quantization = V4L2_QUANTIZATION_DEFAULT;
 	fmt->xfer_func = V4L2_XFER_FUNC_DEFAULT;
 
-	vdev->fmtinfo = mtk_cam_format_info_by_fourcc(fmt->pixelformat);
+	vdev->fmtinfo = mtk_cam_format_info_by_fourcc(vdev->desc,
+						      fmt->pixelformat);
 
 	calc_bpl_size_pix_mp(vdev->fmtinfo, fmt);
 }
@@ -411,7 +439,7 @@ static int mtk_cam_vb2_start_streaming(struct vb2_queue *vq,
 	}
 
 	mtk_camsv_setup(cam, count, fmt->width, fmt->height,
-			fmt->plane_fmt[0].bytesperline, vdev->fmtinfo->code);
+			fmt->plane_fmt[0].bytesperline, vdev->fmtinfo);
 
 	/* Enable CMOS and VF */
 	mtk_camsv_cmos_vf_hw_enable(cam);
@@ -512,20 +540,33 @@ static int mtk_cam_enum_mbus_code(struct v4l2_subdev *sd,
 				  struct v4l2_subdev_state *sd_state,
 				  struct v4l2_subdev_mbus_code_enum *code)
 {
-	if (code->index >= ARRAY_SIZE(mtk_cam_format_info))
-		return -EINVAL;
+	const struct mtk_cam_vdev_desc *desc = to_mtk_cam_dev(sd)->conf->desc;
+	unsigned int index = code->index;
+	unsigned int i;
 
-	code->code = mtk_cam_format_info[code->index].code;
+	for (i = 0; i < desc->num_infos; i++) {
+		const struct mtk_cam_format_info *info = &desc->infos[i];
 
-	return 0;
+		/* Several pixel formats can have the same bus code */
+		if (mtk_cam_format_info_by_code(desc, info->code) != info)
+			continue;
+
+		if (index--)
+			continue;
+
+		code->code = info->code;
+		return 0;
+	}
+
+	return -EINVAL;
 }
 
 static int mtk_cam_set_fmt(struct v4l2_subdev *sd,
 			   struct v4l2_subdev_state *sd_state,
 			   struct v4l2_subdev_format *fmt)
 {
+	const struct mtk_cam_vdev_desc *desc = to_mtk_cam_dev(sd)->conf->desc;
 	struct v4l2_mbus_framefmt *format;
-	unsigned int i;
 
 	/*
 	 * We only support pass-through mode, the format on source pads can't
@@ -534,13 +575,8 @@ static int mtk_cam_set_fmt(struct v4l2_subdev *sd,
 	if (fmt->pad != MTK_CAM_CIO_PAD_SENINF)
 		return -EINVAL;
 
-	for (i = 0; i < ARRAY_SIZE(mtk_cam_format_info); ++i) {
-		if (mtk_cam_format_info[i].code == fmt->format.code)
-			break;
-	}
-
-	if (i == ARRAY_SIZE(mtk_cam_format_info))
-		fmt->format.code = mtk_cam_format_info[0].code;
+	if (!mtk_cam_format_info_by_code(desc, fmt->format.code))
+		fmt->format.code = desc->infos[0].code;
 
 	format = v4l2_subdev_state_get_format(sd_state, fmt->pad);
 	format->width = clamp_t(u32, fmt->format.width,
@@ -738,6 +774,7 @@ static int mtk_cam_vidioc_enum_fmt(struct file *file, void *fh,
 {
 	struct mtk_cam_video_device *vdev = file_to_mtk_cam_video_device(file);
 	const struct mtk_cam_format_info *fmtinfo;
+	unsigned int index = f->index;
 	unsigned int i;
 
 	/* If mbus_code is not set enumerate all supported formats. */
@@ -756,19 +793,18 @@ static int mtk_cam_vidioc_enum_fmt(struct file *file, void *fh,
 	 * Otherwise only enumerate supported pixel formats corresponding to
 	 * that bus code.
 	 */
-	if (f->index)
-		return -EINVAL;
+	for (i = 0; i < vdev->desc->num_infos; ++i) {
+		fmtinfo = &vdev->desc->infos[i];
+		if (fmtinfo->code != f->mbus_code ||
+		    !mtk_cam_dev_find_fmt(vdev->desc, fmtinfo->fourcc))
+			continue;
 
-	fmtinfo = mtk_cam_format_info_by_code(f->mbus_code);
-	if (!fmtinfo)
-		return -EINVAL;
+		if (index--)
+			continue;
 
-	for (i = 0; i < vdev->desc->num_fmts; ++i) {
-		if (vdev->desc->fmts[i] == fmtinfo->fourcc) {
-			f->pixelformat = fmtinfo->fourcc;
-			f->flags = 0;
-			return 0;
-		}
+		f->pixelformat = fmtinfo->fourcc;
+		f->flags = 0;
+		return 0;
 	}
 
 	return -EINVAL;
@@ -801,7 +837,8 @@ static int mtk_cam_vidioc_try_fmt(struct file *file, void *fh,
 
 	pix_mp->num_planes = 1;
 
-	fmtinfo = mtk_cam_format_info_by_fourcc(pix_mp->pixelformat);
+	fmtinfo = mtk_cam_format_info_by_fourcc(vdev->desc,
+						pix_mp->pixelformat);
 	calc_bpl_size_pix_mp(fmtinfo, pix_mp);
 
 	/* Constant format fields */
@@ -829,8 +866,8 @@ static int mtk_cam_vidioc_s_fmt(struct file *file, void *fh,
 
 	/* Configure to video device */
 	vdev->format = f->fmt.pix_mp;
-	vdev->fmtinfo =
-		mtk_cam_format_info_by_fourcc(f->fmt.pix_mp.pixelformat);
+	vdev->fmtinfo = mtk_cam_format_info_by_fourcc(vdev->desc,
+						      vdev->format.pixelformat);
 
 	return 0;
 }
@@ -900,22 +937,43 @@ static const u32 stream_out_fmts[] = {
 	V4L2_PIX_FMT_YVYU,
 };
 
-static const struct mtk_cam_vdev_desc video_stream = {
+static const u32 mt6765_stream_out_fmts[] = {
+	V4L2_PIX_FMT_SBGGR10,
+	V4L2_PIX_FMT_SGBRG10,
+	V4L2_PIX_FMT_SGRBG10,
+	V4L2_PIX_FMT_SRGGB10,
+	V4L2_PIX_FMT_SBGGR8,
+	V4L2_PIX_FMT_SGBRG8,
+	V4L2_PIX_FMT_SGRBG8,
+	V4L2_PIX_FMT_SRGGB8,
+};
+
+static const struct v4l2_frmsizeenum stream_out_frmsizes = {
+	.type = V4L2_FRMSIZE_TYPE_CONTINUOUS,
+	.stepwise = {
+		.max_width = IMG_MAX_WIDTH,
+		.min_width = IMG_MIN_WIDTH,
+		.max_height = IMG_MAX_HEIGHT,
+		.min_height = IMG_MIN_HEIGHT,
+		.step_height = 1,
+		.step_width = 1,
+	},
+};
+
+const struct mtk_cam_vdev_desc mtk_cam_mt6765_desc = {
+	.fmts = mt6765_stream_out_fmts,
+	.num_fmts = ARRAY_SIZE(mt6765_stream_out_fmts),
+	.infos = mt6765_format_info,
+	.num_infos = ARRAY_SIZE(mt6765_format_info),
+	.frmsizes = &stream_out_frmsizes,
+};
+
+const struct mtk_cam_vdev_desc mtk_cam_mt8365_desc = {
 	.fmts = stream_out_fmts,
 	.num_fmts = ARRAY_SIZE(stream_out_fmts),
-	.frmsizes =
-		&(struct v4l2_frmsizeenum){
-			.index = 0,
-			.type = V4L2_FRMSIZE_TYPE_CONTINUOUS,
-			.stepwise = {
-				.max_width = IMG_MAX_WIDTH,
-				.min_width = IMG_MIN_WIDTH,
-				.max_height = IMG_MAX_HEIGHT,
-				.min_height = IMG_MIN_HEIGHT,
-				.step_height = 1,
-				.step_width = 1,
-			},
-		},
+	.infos = mtk_cam_format_info,
+	.num_infos = ARRAY_SIZE(mtk_cam_format_info),
+	.frmsizes = &stream_out_frmsizes,
 };
 
 int mtk_cam_video_register(struct mtk_cam_dev *cam)
@@ -928,7 +986,7 @@ int mtk_cam_video_register(struct mtk_cam_dev *cam)
 
 	vb2_dma_contig_set_max_seg_size(cam->dev, DMA_BIT_MASK(32));
 
-	cam_vdev->desc = &video_stream;
+	cam_vdev->desc = cam->conf->desc;
 
 	/* Initialize mtk_cam_video_device */
 	mtk_cam_dev_load_default_fmt(cam);

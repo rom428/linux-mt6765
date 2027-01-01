@@ -95,6 +95,8 @@ enum mtk_seninf_format_flag {
  *	of each input to the output with the same number
  * @single_mux: Feed every CAM and CAMSV instance from the first MUX
  * @mux_ext_en: Set the additional enable bit of the MUX
+ * @one_pixel: Send one pixel per clock to the CAM and CAMSV instances, instead
+ *	of two
  */
 struct mtk_seninf_conf {
 	const char *model;
@@ -106,6 +108,7 @@ struct mtk_seninf_conf {
 	bool route_connected;
 	bool single_mux;
 	bool mux_ext_en;
+	bool one_pixel;
 };
 
 /**
@@ -679,7 +682,7 @@ static void mtk_seninf_mux_setup(struct mtk_seninf_mux *mux,
 			      SENINF_NORMAL_MODEL);
 
 	pix_sel_ext = 0;
-	pix_sel = 1;
+	pix_sel = mux->seninf->conf->one_pixel ? 0 : 1;
 	mtk_seninf_mux_update(mux, SENINF_MUX_CTRL_EXT, SENINF_PIX_SEL_EXT,
 			      pix_sel_ext);
 	mtk_seninf_mux_update(mux, SENINF_MUX_CTRL, SENINF_PIX_SEL, pix_sel);
@@ -1503,6 +1506,7 @@ static const struct mtk_seninf_conf seninf_6765_conf = {
 	.route_connected = true,
 	.single_mux = true,
 	.mux_ext_en = true,
+	.one_pixel = true,
 };
 
 static const struct of_device_id mtk_seninf_of_match[] = {

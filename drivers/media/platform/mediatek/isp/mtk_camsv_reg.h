@@ -34,6 +34,10 @@
 #define CAMSV_PAK_PAK_MODE_RAW_10			0x2
 #define CAMSV_PAK_PAK_MODE_RAW_8			0x3
 #define CAMSV_PAK_PAK_DBL_MODE_2_PIXELS			BIT(2)
+/* The MT6765 has other values */
+#define MT6765_PAK_RAW_8				0x0
+#define MT6765_PAK_RAW_10				0x1
+#define MT6765_PAK_UNPACKED				BIT(2)
 
 /* CAMSV_TG */
 #define CAMSV_TG_SEN_MODE				0x0010
