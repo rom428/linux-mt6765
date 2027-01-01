@@ -1157,8 +1157,14 @@ static enum hrtimer_restart ncm_tx_timeout(struct hrtimer *data)
 		 * XXX interface.
 		 *
 		 * This will call directly into u_ether's eth_start_xmit()
+		 *
+		 * If all the requests are in flight, the NTB stays pending and
+		 * nothing else would flush it until it is full: try again.
 		 */
-		netdev->netdev_ops->ndo_start_xmit(NULL, netdev);
+		if (netdev->netdev_ops->ndo_start_xmit(NULL, netdev) ==
+		    NETDEV_TX_BUSY)
+			hrtimer_start(data, TX_TIMEOUT_NSECS,
+				      HRTIMER_MODE_REL_SOFT);
 	}
 	return HRTIMER_NORESTART;
 }
