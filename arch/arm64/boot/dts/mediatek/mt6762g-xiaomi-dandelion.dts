@@ -359,6 +359,7 @@
 		pinctrl-names = "default";
 		lens-focus = <&rear_camera_lens>;
 		orientation = <1>;
+		rotation = <270>;
 
 		port {
 			rear_camera_out: endpoint {
@@ -389,6 +390,7 @@
 		pinctrl-0 = <&front_camera_pins>;
 		pinctrl-names = "default";
 		orientation = <0>;
+		rotation = <90>;
 		port {
 			front_camera_out: endpoint {
 				data-lanes = <1 2>;
