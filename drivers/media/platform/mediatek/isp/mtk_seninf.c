@@ -1064,8 +1064,52 @@ static const struct v4l2_subdev_internal_ops seninf_subdev_internal_ops = {
  * Media Entity Operations
  */
 
+/* With a single output, the enabled link selects the input that feeds it */
+static bool mtk_seninf_selects_input(const struct mtk_seninf *priv)
+{
+	return priv->conf->route_connected && priv->conf->nb_outputs == 1;
+}
+
+static int seninf_link_setup(struct media_entity *entity,
+			     const struct media_pad *local,
+			     const struct media_pad *remote, u32 flags)
+{
+	struct v4l2_subdev *sd = media_entity_to_v4l2_subdev(entity);
+	struct mtk_seninf *priv = sd_to_mtk_seninf(sd);
+	struct v4l2_subdev_route route = {
+		.sink_pad = local->index,
+		.source_pad = priv->conf->nb_inputs,
+		.flags = V4L2_SUBDEV_ROUTE_FL_ACTIVE,
+	};
+	struct v4l2_subdev_krouting routing = {
+		.routes = &route,
+		.num_routes = 1,
+	};
+	struct v4l2_subdev_state *state;
+	unsigned int i;
+	int ret;
+
+	if (!mtk_seninf_selects_input(priv) ||
+	    !(local->flags & MEDIA_PAD_FL_SINK) ||
+	    !(flags & MEDIA_LNK_FL_ENABLED))
+		return 0;
+
+	for (i = 0; i < priv->conf->nb_inputs; i++) {
+		if (i != local->index &&
+		    media_pad_remote_pad_first(&priv->pads[i]))
+			return -EBUSY;
+	}
+
+	state = v4l2_subdev_lock_and_get_active_state(sd);
+	ret = __seninf_set_routing(sd, state, &routing);
+	v4l2_subdev_unlock_state(state);
+
+	return ret;
+}
+
 static const struct media_entity_operations seninf_media_ops = {
 	.get_fwnode_pad = v4l2_subdev_get_fwnode_pad_1_to_1,
+	.link_setup = seninf_link_setup,
 	.link_validate = v4l2_subdev_link_validate,
 	.has_pad_interdep = v4l2_subdev_has_pad_interdep,
 };
@@ -1082,7 +1126,9 @@ static int seninf_subdev_init(struct mtk_seninf *priv)
 
 	/* Initialize the entity. */
 	for (i = 0; i < priv->conf->nb_inputs; i++)
-		pads[i].flags = MEDIA_PAD_FL_SINK;
+		pads[i].flags = MEDIA_PAD_FL_SINK |
+				(mtk_seninf_selects_input(priv) ?
+				 MEDIA_PAD_FL_MUST_CONNECT : 0);
 	for ( ; i < num_pads; i++)
 		pads[i].flags = MEDIA_PAD_FL_SOURCE;
 
@@ -1230,7 +1276,10 @@ static int mtk_seninf_notifier_bound(struct v4l2_async_notifier *notifier,
 
 	if (mtk_seninf_pad_is_sink(priv, asd->port)) {
 		struct mtk_seninf_input *input = asd->input;
-		struct media_pad *source_pad;
+		u32 flags = MEDIA_LNK_FL_IMMUTABLE | MEDIA_LNK_FL_ENABLED;
+		struct v4l2_subdev_state *state;
+		int source_pad;
+		u32 sink_pad;
 
 		/*
 		 * Each sensor resumes when its stream starts. The link must
@@ -1245,18 +1294,32 @@ static int mtk_seninf_notifier_bound(struct v4l2_async_notifier *notifier,
 			return -EINVAL;
 		}
 
-		ret = v4l2_create_fwnode_links_to_pad(sd,
-						      &priv->pads[input->pad],
-						      MEDIA_LNK_FL_IMMUTABLE |
-						      MEDIA_LNK_FL_ENABLED);
-
-		source_pad = media_pad_remote_pad_unique(&priv->pads[input->pad]);
-		if (IS_ERR(source_pad)) {
+		source_pad = media_entity_get_fwnode_pad(&sd->entity,
+							 sd->fwnode,
+							 MEDIA_PAD_FL_SOURCE);
+		if (source_pad < 0) {
 			dev_err(priv->dev, "No connected sensor pad\n");
-			return PTR_ERR(source_pad);
+			return source_pad;
 		}
 
-		input->source_pad = source_pad;
+		if (mtk_seninf_selects_input(priv)) {
+			state = v4l2_subdev_lock_and_get_active_state(&priv->subdev);
+			ret = v4l2_subdev_routing_find_opposite_end(&state->routing,
+								    priv->conf->nb_inputs,
+								    0, &sink_pad,
+								    NULL);
+			v4l2_subdev_unlock_state(state);
+			if (ret)
+				return ret;
+
+			flags = sink_pad == input->pad ? MEDIA_LNK_FL_ENABLED : 0;
+		}
+
+		ret = v4l2_create_fwnode_links_to_pad(sd,
+						      &priv->pads[input->pad],
+						      flags);
+
+		input->source_pad = &sd->entity.pads[source_pad];
 		input->source_sd = sd;
 	} else {
 		link = device_link_add(sd->dev, priv->dev,
