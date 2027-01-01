@@ -976,6 +976,42 @@ const struct mtk_cam_vdev_desc mtk_cam_mt8365_desc = {
 	.frmsizes = &stream_out_frmsizes,
 };
 
+/* Another size or code would start without errors, but no frame would arrive */
+static int mtk_cam_video_link_validate(struct media_link *link)
+{
+	struct video_device *vdev =
+		media_entity_to_video_device(link->sink->entity);
+	struct mtk_cam_video_device *cam_vdev =
+		container_of(vdev, struct mtk_cam_video_device, vdev);
+	struct v4l2_subdev *sd =
+		media_entity_to_v4l2_subdev(link->source->entity);
+	struct v4l2_subdev_format fmt = {
+		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
+		.pad = link->source->index,
+	};
+	int ret;
+
+	ret = v4l2_subdev_call_state_active(sd, pad, get_fmt, &fmt);
+	if (ret)
+		return ret;
+
+	if (fmt.format.width != cam_vdev->format.width ||
+	    fmt.format.height != cam_vdev->format.height ||
+	    fmt.format.code != cam_vdev->fmtinfo->code) {
+		dev_dbg(sd->dev, "%ux%u code 0x%x does not match %ux%u code 0x%x\n",
+			fmt.format.width, fmt.format.height, fmt.format.code,
+			cam_vdev->format.width, cam_vdev->format.height,
+			cam_vdev->fmtinfo->code);
+		return -EPIPE;
+	}
+
+	return 0;
+}
+
+static const struct media_entity_operations mtk_cam_video_entity_ops = {
+	.link_validate = mtk_cam_video_link_validate,
+};
+
 int mtk_cam_video_register(struct mtk_cam_dev *cam)
 {
 	struct device *dev = cam->dev;
@@ -1041,6 +1077,7 @@ int mtk_cam_video_register(struct mtk_cam_dev *cam)
 	vdev->queue = &cam_vdev->vbq;
 	vdev->vfl_dir = VFL_DIR_RX;
 	vdev->entity.function = MEDIA_ENT_F_IO_V4L;
+	vdev->entity.ops = &mtk_cam_video_entity_ops;
 	video_set_drvdata(vdev, cam);
 
 	/* Initialize miscellaneous variables */
