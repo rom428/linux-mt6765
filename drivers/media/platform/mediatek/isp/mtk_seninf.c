@@ -1232,8 +1232,12 @@ static int mtk_seninf_notifier_bound(struct v4l2_async_notifier *notifier,
 		struct mtk_seninf_input *input = asd->input;
 		struct media_pad *source_pad;
 
-		link = device_link_add(priv->dev, sd->dev,
-				       DL_FLAG_PM_RUNTIME | DL_FLAG_STATELESS);
+		/*
+		 * Each sensor resumes when its stream starts. The link must
+		 * not do it, as it would resume the sensors of all the inputs,
+		 * which may not be able to work at the same time.
+		 */
+		link = device_link_add(priv->dev, sd->dev, DL_FLAG_STATELESS);
 		if (!link) {
 			dev_err(priv->dev,
 				"Failed to create device link from source %s\n",
