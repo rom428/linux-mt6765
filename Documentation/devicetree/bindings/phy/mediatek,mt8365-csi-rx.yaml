@@ -25,6 +25,10 @@ properties:
   reg:
     maxItems: 1
 
+  clocks:
+    minItems: 1
+    maxItems: 2
+
   num-lanes:
     enum: [2, 3, 4]
 
