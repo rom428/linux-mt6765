@@ -40,8 +40,10 @@
 
 /* The gain is 1 + N / 16 */
 #define HI1337_REG_AGAIN		CCI_REG8(0x0213)
-#define HI1337_AGAIN_MIN		0
-#define HI1337_AGAIN_MAX		240
+/* The control is the gain in units of 1/16, the register holds the gain - 1 */
+#define HI1337_AGAIN_UNITY		16
+#define HI1337_AGAIN_MIN		HI1337_AGAIN_UNITY
+#define HI1337_AGAIN_MAX		(16 * HI1337_AGAIN_UNITY)
 
 #define HI1337_REG_CHIP_ID		CCI_REG16(0x0716)
 #define HI1337_CHIP_ID			0x1337
@@ -1958,7 +1960,8 @@ static int hi1337_set_ctrl(struct v4l2_ctrl *ctrl)
 		cci_write(hi1337->regmap, HI1337_REG_EXPOSURE, ctrl->val, &ret);
 		break;
 	case V4L2_CID_ANALOGUE_GAIN:
-		cci_write(hi1337->regmap, HI1337_REG_AGAIN, ctrl->val, &ret);
+		cci_write(hi1337->regmap, HI1337_REG_AGAIN,
+			  ctrl->val - HI1337_AGAIN_UNITY, &ret);
 		break;
 	case V4L2_CID_TEST_PATTERN:
 		ret = hi1337_set_test_pattern(hi1337, ctrl->val);
