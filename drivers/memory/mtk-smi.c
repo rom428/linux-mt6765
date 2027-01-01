@@ -228,6 +228,26 @@ static int mtk_smi_larb_config_port_mt8167(struct device *dev)
 	return 0;
 }
 
+/*
+ * The ports come out of reset with the MMU enabled. Without an IOMMU driver
+ * larb->mmu is not set, and the masters must access the memory directly.
+ */
+static int mtk_smi_larb_config_port_mt6765(struct device *dev)
+{
+	struct mtk_smi_larb *larb = dev_get_drvdata(dev);
+	u32 mmu = larb->mmu ? *larb->mmu : 0;
+	u32 reg, val;
+	int i;
+
+	for (i = 0; i < SMI_LARB_PORT_NR_MAX; i++) {
+		reg = readl_relaxed(larb->base + SMI_LARB_NONSEC_CON(i));
+		val = mmu & BIT(i) ? reg | F_MMU_EN : reg & ~F_MMU_EN;
+		if (val != reg)
+			writel(val, larb->base + SMI_LARB_NONSEC_CON(i));
+	}
+	return 0;
+}
+
 static int mtk_smi_larb_config_port_mt8173(struct device *dev)
 {
 	struct mtk_smi_larb *larb = dev_get_drvdata(dev);
@@ -491,6 +511,10 @@ static const struct mtk_smi_larb_gen mtk_smi_larb_mt2712 = {
 	.larb_direct_to_common_mask = BIT(8) | BIT(9),      /* bdpsys */
 };
 
+static const struct mtk_smi_larb_gen mtk_smi_larb_mt6765 = {
+	.config_port = mtk_smi_larb_config_port_mt6765,
+};
+
 static const struct mtk_smi_larb_gen mtk_smi_larb_mt6779 = {
 	.config_port  = mtk_smi_larb_config_port_gen2_general,
 	.larb_direct_to_common_mask =
@@ -548,7 +572,7 @@ static const struct mtk_smi_larb_gen mtk_smi_larb_mt8195 = {
 static const struct of_device_id mtk_smi_larb_of_ids[] = {
 	{.compatible = "mediatek,mt2701-smi-larb", .data = &mtk_smi_larb_mt2701},
 	{.compatible = "mediatek,mt2712-smi-larb", .data = &mtk_smi_larb_mt2712},
-	{.compatible = "mediatek,mt6765-smi-larb", .data = &mtk_smi_larb_mt8167},
+	{.compatible = "mediatek,mt6765-smi-larb", .data = &mtk_smi_larb_mt6765},
 	{.compatible = "mediatek,mt6779-smi-larb", .data = &mtk_smi_larb_mt6779},
 	{.compatible = "mediatek,mt6795-smi-larb", .data = &mtk_smi_larb_mt8173},
 	{.compatible = "mediatek,mt6893-smi-larb", .data = &mtk_smi_larb_mt6893},
