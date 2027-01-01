@@ -297,6 +297,38 @@
 	status = "okay";
 };
 
+/* Front camera */
+&i2c4 {
+	clock-frequency = <400000>;
+	pinctrl-0 = <&i2c4_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	front_camera: camera-sensor@3f {
+		compatible = "galaxycore,gc5035";
+		reg = <0x3f>;
+		clocks = <&topckgen CLK_TOP_CAMTG1_SEL>;
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG1_SEL>;
+		assigned-clock-parents = <&clk26m>;
+		reset-gpios = <&pio 102 GPIO_ACTIVE_LOW>;
+		avdd-supply = <&mt6357_vcama_reg>;
+		dovdd-supply = <&mt6357_vcamio_reg>;
+		dvdd-supply = <&mt6357_vcamd_reg>;
+		pinctrl-0 = <&front_camera_pins>;
+		pinctrl-names = "default";
+		orientation = <0>;
+		/* Nothing receives the image yet */
+		status = "disabled";
+
+		port {
+			front_camera_out: endpoint {
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <448500000 224250000>;
+			};
+		};
+	};
+};
+
 &i2c5 {
 	status = "okay";
 
@@ -344,6 +376,16 @@
 		monitored-battery = <&bateria>;
 		power-supplies = <&charger>;
 	};
+};
+
+&mt6357_vcama_reg {
+	regulator-min-microvolt = <2800000>;
+};
+
+/* The front camera takes 1.2 V, more can damage it */
+&mt6357_vcamd_reg {
+	regulator-min-microvolt = <1200000>;
+	regulator-max-microvolt = <1200000>;
 };
 
 &mt6357_vdram_reg {
@@ -432,6 +474,20 @@
 			pinmux = <PINMUX_GPIO93__FUNC_KPCOL0>,
 				 <PINMUX_GPIO94__FUNC_KPCOL1>;
 			bias-pull-up = <MTK_PUPD_SET_R1R0_10>;
+		};
+	};
+
+	front_camera_pins: front-camera-pins {
+		pins-mclk {
+			pinmux = <PINMUX_GPIO100__FUNC_CMMCLK1>;
+		};
+	};
+
+	i2c4_pins: i2c4-pins {
+		pins-bus {
+			pinmux = <PINMUX_GPIO105__FUNC_SCL4>,
+				 <PINMUX_GPIO106__FUNC_SDA4>;
+			bias-pull-up;
 		};
 	};
 
