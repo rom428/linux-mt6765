@@ -520,6 +520,38 @@
 		};
 
 
+		modem: modem@10209000 {
+			compatible = "mediatek,mt6765-modem";
+			reg = <0 0x10209000 0 0x1000>,
+			      <0 0x1020a000 0 0x1000>,
+			      <0 0x1020e300 0 0x8>,
+			      <0 0x20000000 0 0x1000>,
+			      <0 0x200f0000 0 0x1000>,
+			      <0 0x20140000 0 0x1000>,
+			      <0 0x20150000 0 0x1000>;
+			reg-names = "ccif-ap", "ccif-md", "status", "boot",
+				    "rgu", "pll", "clksw";
+			interrupts = <GIC_SPI 148 IRQ_TYPE_LEVEL_LOW>,
+				     <GIC_SPI 149 IRQ_TYPE_LEVEL_LOW>,
+				     <GIC_SPI 261 IRQ_TYPE_EDGE_FALLING>;
+			interrupt-names = "ccif0", "ccif1", "watchdog";
+			clocks = <&infracfg CLK_IFR_CLDMA_BCLK>,
+				 <&infracfg CLK_IFR_CCIF_AP>,
+				 <&infracfg CLK_IFR_CCIF_MD>,
+				 <&infracfg CLK_IFR_CCIF1_AP>,
+				 <&infracfg CLK_IFR_CCIF1_MD>,
+				 <&infracfg CLK_IFR_CCIF2_AP>,
+				 <&infracfg CLK_IFR_CCIF2_MD>;
+			clock-names = "cldma", "ccif0-ap", "ccif0-md",
+				      "ccif1-ap", "ccif1-md", "ccif2-ap",
+				      "ccif2-md";
+			mediatek,infracfg = <&infracfg>;
+			mediatek,scpsys = <&scpsys>;
+			mediatek,topckgen = <&topckgen>;
+			mediatek,apmixedsys = <&apmixed>;
+			status = "disabled";
+		};
+
 		gce: mailbox@10238000 {
 			compatible = "mediatek,mt6765-gce";
 			reg = <0 0x10238000 0 0x4000>;
