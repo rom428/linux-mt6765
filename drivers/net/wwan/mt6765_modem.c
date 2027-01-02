@@ -5,7 +5,9 @@
  * The modem is a processor of the SoC with its own firmware. The bootloader
  * loads and protects the firmware, and this driver starts it. Both sides then
  * exchange CCCI messages through ring buffers in shared memory, with the CCIF
- * as the doorbell.
+ * as the doorbell. The packets of the data connections go through the CLDMA, a
+ * DMA controller with rings of descriptors, and a network interface for each
+ * connection.
  *
  * The firmware needs its calibration files a few hundred milliseconds after it
  * starts, so the modem is started when a file server opens
@@ -13,7 +15,7 @@
  * when the modem is ready.
  *
  * There is no known way to stop the modem safely, so it runs until the next
- * reboot. The data path (CLDMA) is not supported yet.
+ * reboot.
  *
  * Based on the eccci driver of the MediaTek 4.19 kernel,
  * Copyright (C) 2019 MediaTek Inc.
@@ -24,7 +26,9 @@
 #include <linux/bits.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/dma-mapping.h>
 #include <linux/fs.h>
+#include <linux/if_arp.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -32,26 +36,35 @@
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/netdevice.h>
 #include <linux/of.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/poll.h>
 #include <linux/pm.h>
 #include <linux/random.h>
+#include <linux/rcupdate.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
+#include <linux/rtnetlink.h>
 #include <linux/sizes.h>
 #include <linux/skbuff.h>
+#include <linux/spinlock.h>
 #include <linux/timekeeping.h>
 #include <linux/uaccess.h>
 #include <linux/unaligned.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 #include <linux/wwan.h>
+#include <net/pkt_sched.h>
 
 /* INFRACFG */
+#define INFRA_RST2_SET			0x140
+#define INFRA_RST2_CLR			0x144
+#define  INFRA_RST2_CLDMA_AO		BIT(6)
 #define INFRA_RST3_SET			0x150
 #define INFRA_RST3_CLR			0x154
+#define  INFRA_RST3_CLDMA_PDN		BIT(2)
 #define  INFRA_RST3_CCIF		BIT(8)
 #define INFRA_PCCIF4_PWR		0x22c
 #define INFRA_PROT0_STA			0x228
@@ -68,6 +81,8 @@
 #define INFRA_MD_SRCCLKENA		0xf0c
 #define  INFRA_MD_SRCCLKENA_MASK	GENMASK(7, 0)
 #define  INFRA_MD_SRCCLKENA_MD1		0x21
+#define INFRA_CLDMA_CTRL		0xc00
+#define  INFRA_CLDMA_NO_WAKEUP		BIT(1)
 
 /* SCPSYS */
 #define SPM_PWR_STATUS			0x180
@@ -115,6 +130,54 @@
 #define MD_RGU_WDT			0x100
 #define  MD_RGU_WDT_STOP		0x55000030
 #define MD_BOOT_VECTOR_EN		0x024
+
+/* CLDMA, always on part */
+#define CLDMA_AO_TX_START(q)		(0x004 + 4 * (q))
+#define CLDMA_AO_TX_START_HIGH		0x014
+#define CLDMA_AO_RX_CFG			0x400
+#define  CLDMA_AO_RX_ENABLE		BIT(0)
+#define CLDMA_AO_RX_START		0x404
+#define CLDMA_AO_RX_START_HIGH		0x40c
+#define CLDMA_AO_RX_STATUS		0x414
+#define CLDMA_AO_RX_MTU			0x418
+/* One bit for each kind here, one byte for each kind in CLDMA_RX_INT */
+#define CLDMA_AO_RX_MASK_CLR		0x804
+#define CLDMA_AO_RX_MASK_SET		0x808
+#define  CLDMA_AO_RX_MASK_USED		GENMASK(1, 0)
+
+/* CLDMA, the other part */
+#define CLDMA_TX_START(q)		(0x000 + 4 * (q))
+#define CLDMA_TX_START_HIGH		0x010
+#define CLDMA_TX_STATUS			0x028
+#define CLDMA_TX_START_CMD		0x030
+#define CLDMA_TX_RESUME_CMD		0x034
+#define CLDMA_TX_STOP_CMD		0x038
+#define CLDMA_RX_START_CMD		0x404
+#define CLDMA_RX_RESUME_CMD		0x408
+#define CLDMA_RX_STOP_CMD		0x40c
+#define CLDMA_TX_INT			0x800
+#define CLDMA_TX_INT_MASK_CLR		0x808
+#define CLDMA_TX_INT_MASK_SET		0x80c
+#define  CLDMA_TX_INT_USED		GENMASK(7, 0)	/* done and empty */
+#define  CLDMA_TX_INT_ERROR		GENMASK(11, 8)
+#define CLDMA_TX_INT3_MASK_SET(i)	(0x828 + 4 * (i))
+#define CLDMA_RX_INT			0x830
+#define  CLDMA_RX_INT_USED		(BIT(0) | BIT(8))	/* the same */
+#define  CLDMA_RX_INT_ERROR		BIT(16)
+#define CLDMA_RX_INT3_MASK_SET(i)	(0x850 + 4 * (i))
+#define CLDMA_BUSY			0x860
+
+#define CLDMA_ALL_QUEUES		GENMASK(3, 0)
+#define CLDMA_TX_QUEUES			4
+#define CLDMA_TX_RING			64	/* powers of 2 */
+#define CLDMA_RX_RING			128
+#define CLDMA_RX_SIZE			3584
+#define CLDMA_MAX_MTU			(CLDMA_RX_SIZE - 16)
+#define CLDMA_RX_HEADER			4	/* in front of the packet */
+#define  CLDMA_RX_HEADER_LINK		GENMASK(4, 0)	/* in the last byte */
+
+#define MODEM_LINKS			21
+#define MODEM_MTU			1500
 
 /* Layout of the shared memory, and the addresses of it seen by the modem */
 #define SMEM_SIZE			0x170000
@@ -239,6 +302,58 @@ static const char * const modem_state_names[] = {
 	[MODEM_FAILED] = "failed",
 };
 
+/* Descriptor of a packet, read and written by the CLDMA */
+struct cldma_gpd {
+	u8 flags;
+#define CLDMA_GPD_OWN		BIT(0)	/* it belongs to the hardware */
+#define CLDMA_GPD_IRQ		BIT(7)
+	u8 valid;
+	union {
+		__le16 rx_size;
+		struct {
+			u8 tx_high;
+			u8 tx_link;
+		};
+	};
+	__le32 next;
+	__le32 data;
+	__le16 len;
+	__le16 reserved;
+};
+static_assert(sizeof(struct cldma_gpd) == 16);
+
+struct cldma_rings {
+	struct cldma_gpd rx[CLDMA_RX_RING];
+	struct cldma_gpd tx[CLDMA_TX_QUEUES][CLDMA_TX_RING];
+};
+
+struct cldma_buffer {
+	struct sk_buff *skb;
+	dma_addr_t dma;
+};
+
+struct cldma_tx {
+	struct cldma_buffer buffer[CLDMA_TX_RING];
+	u32 head;		/* next to fill */
+	u32 tail;		/* next to complete */
+};
+
+struct cldma {
+	void __iomem *ao;
+	void __iomem *pdn;
+	int irq;
+	struct net_device *napi_dev;
+	struct napi_struct napi;
+	struct cldma_rings *rings;
+	dma_addr_t rings_dma;
+	struct cldma_buffer rx[CLDMA_RX_RING];
+	u32 rx_next;
+	spinlock_t tx_lock;	/* rings to the modem and their commands */
+	struct cldma_tx tx[CLDMA_TX_QUEUES];
+	bool tx_started;
+	bool running;
+};
+
 struct mt6765_modem {
 	struct device *dev;
 	struct regmap *infracfg;
@@ -284,6 +399,11 @@ struct mt6765_modem {
 
 	struct wwan_port *at_port;
 	bool at_open;
+
+	struct cldma cldma;
+	struct net_device __rcu *links[MODEM_LINKS];
+	u8 link_queue[MODEM_LINKS];
+	bool has_links;
 
 	struct miscdevice fs;
 	struct mutex fs_lock;	/* open and start */
@@ -819,7 +939,7 @@ static int modem_feature_data(struct mt6765_modem *modem,
 	case DT_USB_SHARE_MEMORY:
 		return modem_region(data, SMEM_MD_ADDR + SMEM_USB, SZ_4K);
 	case AP_CCMNI_MTU:
-		data[0] = 3584 - 16;
+		data[0] = CLDMA_MAX_MTU;
 		return 1;
 	case LWA_SHARE_MEMORY:	/* there is none */
 		return modem_region(data, SMEM_MD_ADDR + SMEM_SIZE, 0);
@@ -942,6 +1062,526 @@ static int modem_answer_handshake(struct mt6765_modem *modem)
 	return 0;
 }
 
+/* Data path: the rings of the CLDMA */
+
+static u32 cldma_rx_gpd_dma(struct cldma *cldma, u32 i)
+{
+	return lower_32_bits(cldma->rings_dma) +
+	       offsetof(struct cldma_rings, rx) +
+	       i % CLDMA_RX_RING * sizeof(struct cldma_gpd);
+}
+
+static u32 cldma_tx_gpd_dma(struct cldma *cldma, int q, u32 i)
+{
+	return lower_32_bits(cldma->rings_dma) +
+	       offsetof(struct cldma_rings, tx) +
+	       (q * CLDMA_TX_RING + i % CLDMA_TX_RING) *
+	       sizeof(struct cldma_gpd);
+}
+
+static void cldma_mask_irqs(struct cldma *cldma)
+{
+	writel(CLDMA_TX_INT_USED, cldma->pdn + CLDMA_TX_INT_MASK_SET);
+	/* Here a bit which is set in one register has to be clear in the other */
+	writel(0, cldma->ao + CLDMA_AO_RX_MASK_CLR);
+	writel(~0, cldma->ao + CLDMA_AO_RX_MASK_SET);
+	readl(cldma->ao + CLDMA_AO_RX_MASK_SET);
+}
+
+static void cldma_unmask_irqs(struct cldma *cldma)
+{
+	writel(CLDMA_TX_INT_USED, cldma->pdn + CLDMA_TX_INT_MASK_CLR);
+	writel(~(u32)CLDMA_AO_RX_MASK_USED, cldma->ao + CLDMA_AO_RX_MASK_SET);
+	writel(CLDMA_AO_RX_MASK_USED, cldma->ao + CLDMA_AO_RX_MASK_CLR);
+}
+
+static irqreturn_t cldma_irq(int irq, void *data)
+{
+	struct mt6765_modem *modem = data;
+	struct cldma *cldma = &modem->cldma;
+	u32 tx = readl(cldma->pdn + CLDMA_TX_INT) & CLDMA_TX_INT_USED;
+	u32 rx = readl(cldma->pdn + CLDMA_RX_INT) & CLDMA_RX_INT_USED;
+
+	if (!tx && !rx)
+		return IRQ_NONE;
+	cldma_mask_irqs(cldma);
+	writel(tx, cldma->pdn + CLDMA_TX_INT);
+	writel(rx, cldma->pdn + CLDMA_RX_INT);
+	readl(cldma->pdn + CLDMA_RX_INT);
+	napi_schedule(&cldma->napi);
+	return IRQ_HANDLED;
+}
+
+/* Put a new buffer in a place of the ring; the old one stays if this fails */
+static int cldma_rx_fill(struct mt6765_modem *modem, u32 i)
+{
+	struct cldma *cldma = &modem->cldma;
+	struct cldma_buffer *buffer = &cldma->rx[i];
+	struct sk_buff *skb;
+	dma_addr_t dma;
+
+	skb = napi_alloc_skb(&cldma->napi, CLDMA_RX_SIZE);
+	if (!skb)
+		return -ENOMEM;
+	dma = dma_map_single(modem->dev, skb->data, CLDMA_RX_SIZE,
+			     DMA_FROM_DEVICE);
+	if (dma_mapping_error(modem->dev, dma)) {
+		dev_kfree_skb_any(skb);
+		return -ENOMEM;
+	}
+	buffer->skb = skb;
+	buffer->dma = dma;
+	cldma->rings->rx[i].data = cpu_to_le32(lower_32_bits(dma));
+	return 0;
+}
+
+static void cldma_rx_give(struct cldma *cldma, u32 i)
+{
+	struct cldma_gpd *gpd = &cldma->rings->rx[i];
+
+	gpd->len = 0;
+	dma_wmb();	/* the descriptor before its owner */
+	WRITE_ONCE(gpd->flags, CLDMA_GPD_IRQ | CLDMA_GPD_OWN);
+}
+
+static void modem_link_rx(struct mt6765_modem *modem, struct sk_buff *skb)
+{
+	u8 id = FIELD_GET(CLDMA_RX_HEADER_LINK, skb->data[3]);
+	struct net_device *ndev = NULL;
+
+	skb_pull(skb, CLDMA_RX_HEADER);
+	rcu_read_lock();
+	if (id < MODEM_LINKS)
+		ndev = rcu_dereference(modem->links[id]);
+	if (!ndev || !(ndev->flags & IFF_UP)) {
+		dev_kfree_skb_any(skb);
+		goto unlock;
+	}
+	switch (skb->data[0] >> 4) {
+	case 4:
+		skb->protocol = htons(ETH_P_IP);
+		break;
+	case 6:
+		skb->protocol = htons(ETH_P_IPV6);
+		break;
+	default:
+		DEV_STATS_INC(ndev, rx_errors);
+		dev_kfree_skb_any(skb);
+		goto unlock;
+	}
+	skb->dev = ndev;
+	skb_reset_mac_header(skb);
+	dev_sw_netstats_rx_add(ndev, skb->len);
+	napi_gro_receive(&modem->cldma.napi, skb);
+unlock:
+	rcu_read_unlock();
+}
+
+static int cldma_rx(struct mt6765_modem *modem, int budget)
+{
+	struct cldma *cldma = &modem->cldma;
+	struct cldma_buffer old;
+	struct cldma_gpd *gpd;
+	int work;
+	u32 i, len;
+
+	for (work = 0; work < budget; work++) {
+		i = cldma->rx_next;
+		gpd = &cldma->rings->rx[i];
+		if (READ_ONCE(gpd->flags) & CLDMA_GPD_OWN)
+			break;
+		dma_rmb();	/* the owner before the rest */
+		len = le16_to_cpu(gpd->len);
+		old = cldma->rx[i];
+		/* Without memory the packet is lost, but not its buffer */
+		if (len > CLDMA_RX_HEADER && len <= CLDMA_RX_SIZE &&
+		    !cldma_rx_fill(modem, i)) {
+			dma_unmap_single(modem->dev, old.dma, CLDMA_RX_SIZE,
+					 DMA_FROM_DEVICE);
+			skb_put(old.skb, len);
+			modem_link_rx(modem, old.skb);
+		}
+		cldma_rx_give(cldma, i);
+		cldma->rx_next = (i + 1) % CLDMA_RX_RING;
+	}
+	/* It stops when it finds no free buffer */
+	wmb();	/* the descriptors before the command */
+	if (!(readl(cldma->ao + CLDMA_AO_RX_STATUS) & BIT(0)))
+		writel(BIT(0), cldma->pdn + CLDMA_RX_RESUME_CMD);
+	return work;
+}
+
+/* Call with tx_lock held, after filling a descriptor */
+static void cldma_tx_resume(struct cldma *cldma, int q)
+{
+	wmb();	/* the descriptor before the command */
+	if (!cldma->tx_started) {
+		cldma->tx_started = true;
+		writel(CLDMA_ALL_QUEUES, cldma->pdn + CLDMA_TX_START_CMD);
+	} else if (!(readl(cldma->pdn + CLDMA_TX_STATUS) & BIT(q))) {
+		writel(BIT(q), cldma->pdn + CLDMA_TX_RESUME_CMD);
+	}
+}
+
+static void cldma_tx_complete(struct mt6765_modem *modem, int budget)
+{
+	struct cldma *cldma = &modem->cldma;
+	struct cldma_buffer *buffer;
+	struct net_device *ndev;
+	struct cldma_tx *tx;
+	struct cldma_gpd *gpd;
+	u32 i;
+	int q;
+
+	spin_lock_bh(&cldma->tx_lock);
+	for (q = 0; q < CLDMA_TX_QUEUES; q++) {
+		tx = &cldma->tx[q];
+		while (tx->tail != tx->head) {
+			i = tx->tail % CLDMA_TX_RING;
+			gpd = &cldma->rings->tx[q][i];
+			if (READ_ONCE(gpd->flags) & CLDMA_GPD_OWN)
+				break;
+			buffer = &tx->buffer[i];
+			dma_unmap_single(modem->dev, buffer->dma,
+					 buffer->skb->len, DMA_TO_DEVICE);
+			napi_consume_skb(buffer->skb, budget);
+			buffer->skb = NULL;
+			tx->tail++;
+		}
+		/*
+		 * The queue stops if the next descriptor was not ready when
+		 * the hardware looked at it. At that moment the status may
+		 * still have told modem_link_xmit() that it was running.
+		 */
+		if (tx->tail != tx->head)
+			cldma_tx_resume(cldma, q);
+	}
+
+	rcu_read_lock();
+	for (i = 0; i < MODEM_LINKS; i++) {
+		ndev = rcu_dereference(modem->links[i]);
+		if (!ndev || !netif_running(ndev) || !netif_queue_stopped(ndev))
+			continue;
+		tx = &cldma->tx[READ_ONCE(modem->link_queue[i])];
+		if (tx->head - tx->tail <= CLDMA_TX_RING / 2)
+			netif_wake_queue(ndev);
+	}
+	rcu_read_unlock();
+	spin_unlock_bh(&cldma->tx_lock);
+}
+
+static int cldma_poll(struct napi_struct *napi, int budget)
+{
+	struct mt6765_modem *modem = container_of(napi, struct mt6765_modem,
+						  cldma.napi);
+	struct cldma *cldma = &modem->cldma;
+	u32 tx, rx;
+	int work;
+
+	/* What comes after this is seen below, or causes an interrupt */
+	tx = readl(cldma->pdn + CLDMA_TX_INT);
+	rx = readl(cldma->pdn + CLDMA_RX_INT);
+	writel(tx, cldma->pdn + CLDMA_TX_INT);
+	writel(rx, cldma->pdn + CLDMA_RX_INT);
+	/* This lets the modem sleep */
+	writel(readl(cldma->pdn + CLDMA_BUSY), cldma->pdn + CLDMA_BUSY);
+	if (tx & CLDMA_TX_INT_ERROR || rx & CLDMA_RX_INT_ERROR)
+		dev_err_ratelimited(modem->dev, "data path error %#x %#x\n",
+				    tx, rx);
+
+	cldma_tx_complete(modem, budget);
+	work = cldma_rx(modem, budget);
+	if (work < budget && napi_complete_done(napi, work))
+		cldma_unmask_irqs(cldma);
+	return work;
+}
+
+static void cldma_free_buffers(struct mt6765_modem *modem)
+{
+	struct cldma *cldma = &modem->cldma;
+	struct cldma_buffer *buffer;
+	int i, q;
+
+	for (i = 0; i < CLDMA_RX_RING; i++) {
+		buffer = &cldma->rx[i];
+		if (!buffer->skb)
+			continue;
+		dma_unmap_single(modem->dev, buffer->dma, CLDMA_RX_SIZE,
+				 DMA_FROM_DEVICE);
+		dev_kfree_skb_any(buffer->skb);
+		buffer->skb = NULL;
+	}
+	for (q = 0; q < CLDMA_TX_QUEUES; q++) {
+		for (i = 0; i < CLDMA_TX_RING; i++) {
+			buffer = &cldma->tx[q].buffer[i];
+			if (!buffer->skb)
+				continue;
+			dma_unmap_single(modem->dev, buffer->dma,
+					 buffer->skb->len, DMA_TO_DEVICE);
+			dev_kfree_skb_any(buffer->skb);
+			buffer->skb = NULL;
+		}
+	}
+}
+
+/* Call with the clocks on and the modem stopped */
+static int cldma_start(struct mt6765_modem *modem)
+{
+	struct cldma *cldma = &modem->cldma;
+	struct cldma_gpd *gpd;
+	int i, q, ret;
+
+	for (i = 0; i < CLDMA_RX_RING; i++) {
+		gpd = &cldma->rings->rx[i];
+		gpd->rx_size = cpu_to_le16(CLDMA_RX_SIZE);
+		gpd->next = cpu_to_le32(cldma_rx_gpd_dma(cldma, i + 1));
+		local_bh_disable();	/* for napi_alloc_skb() */
+		ret = cldma_rx_fill(modem, i);
+		local_bh_enable();
+		if (ret) {
+			cldma_free_buffers(modem);
+			return ret;
+		}
+		cldma_rx_give(cldma, i);
+	}
+	for (q = 0; q < CLDMA_TX_QUEUES; q++) {
+		for (i = 0; i < CLDMA_TX_RING; i++) {
+			gpd = &cldma->rings->tx[q][i];
+			gpd->next = cpu_to_le32(cldma_tx_gpd_dma(cldma, q,
+								 i + 1));
+			gpd->flags = CLDMA_GPD_IRQ;
+		}
+	}
+
+	regmap_write(modem->infracfg, INFRA_RST2_SET, INFRA_RST2_CLDMA_AO);
+	regmap_write(modem->infracfg, INFRA_RST2_CLR, INFRA_RST2_CLDMA_AO);
+	regmap_write(modem->infracfg, INFRA_RST3_SET, INFRA_RST3_CLDMA_PDN);
+	regmap_write(modem->infracfg, INFRA_RST3_CLR, INFRA_RST3_CLDMA_PDN);
+	regmap_set_bits(modem->infracfg, INFRA_CLDMA_CTRL,
+			INFRA_CLDMA_NO_WAKEUP);
+
+	writel(~0, cldma->pdn + CLDMA_TX_INT_MASK_SET);
+	for (i = 0; i < 2; i++) {
+		writel(~0, cldma->pdn + CLDMA_TX_INT3_MASK_SET(i));
+		writel(~0, cldma->pdn + CLDMA_RX_INT3_MASK_SET(i));
+	}
+	cldma_mask_irqs(cldma);
+
+	writel(CLDMA_RX_SIZE, cldma->ao + CLDMA_AO_RX_MTU);
+	writel(readl(cldma->ao + CLDMA_AO_RX_CFG) | CLDMA_AO_RX_ENABLE,
+	       cldma->ao + CLDMA_AO_RX_CFG);
+	/* The DMA mask leaves the high part of all the addresses at 0 */
+	writel(0, cldma->pdn + CLDMA_TX_START_HIGH);
+	writel(0, cldma->ao + CLDMA_AO_TX_START_HIGH);
+	writel(0, cldma->ao + CLDMA_AO_RX_START_HIGH);
+	for (q = 0; q < CLDMA_TX_QUEUES; q++) {
+		writel(cldma_tx_gpd_dma(cldma, q, 0),
+		       cldma->pdn + CLDMA_TX_START(q));
+		writel(cldma_tx_gpd_dma(cldma, q, 0),
+		       cldma->ao + CLDMA_AO_TX_START(q));
+	}
+	writel(cldma_rx_gpd_dma(cldma, 0), cldma->ao + CLDMA_AO_RX_START);
+
+	napi_enable(&cldma->napi);
+	cldma->running = true;
+	wmb();	/* the descriptors and the addresses before the command */
+	/* The queues to the modem start with the first packet */
+	writel(CLDMA_ALL_QUEUES, cldma->pdn + CLDMA_RX_START_CMD);
+	readl(cldma->pdn + CLDMA_RX_START_CMD);
+	cldma_unmask_irqs(cldma);
+	enable_irq(cldma->irq);
+	return 0;
+}
+
+/* Call when no network interface is left */
+static void cldma_stop(struct mt6765_modem *modem)
+{
+	struct cldma *cldma = &modem->cldma;
+	u32 v;
+	int ret;
+
+	if (!cldma->running)
+		return;
+	cldma->running = false;
+	disable_irq(cldma->irq);
+	napi_disable(&cldma->napi);
+	writel(~0, cldma->pdn + CLDMA_TX_INT_MASK_SET);
+	cldma_mask_irqs(cldma);
+	writel(CLDMA_ALL_QUEUES, cldma->pdn + CLDMA_TX_STOP_CMD);
+	writel(CLDMA_ALL_QUEUES, cldma->pdn + CLDMA_RX_STOP_CMD);
+	ret = readl_poll_timeout(cldma->pdn + CLDMA_TX_STATUS, v,
+				 !(v & CLDMA_ALL_QUEUES), 10, 10000);
+	if (!ret)
+		ret = readl_poll_timeout(cldma->ao + CLDMA_AO_RX_STATUS, v,
+					 !(v & CLDMA_ALL_QUEUES), 10, 10000);
+	if (ret)	/* then it may still write to the buffers: keep them */
+		dev_warn(modem->dev, "the data path did not stop\n");
+	else
+		cldma_free_buffers(modem);
+}
+
+static void cldma_deinit(void *data)
+{
+	struct cldma *cldma = data;
+
+	netif_napi_del(&cldma->napi);
+	free_netdev(cldma->napi_dev);
+}
+
+static int cldma_init(struct mt6765_modem *modem)
+{
+	struct cldma *cldma = &modem->cldma;
+	struct device *dev = modem->dev;
+	int ret;
+
+	spin_lock_init(&cldma->tx_lock);
+	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+	if (ret)
+		return ret;
+	cldma->rings = dmam_alloc_coherent(dev, sizeof(*cldma->rings),
+					   &cldma->rings_dma, GFP_KERNEL);
+	if (!cldma->rings)
+		return -ENOMEM;
+	cldma->napi_dev = alloc_netdev_dummy(0);
+	if (!cldma->napi_dev)
+		return -ENOMEM;
+	netif_napi_add(cldma->napi_dev, &cldma->napi, cldma_poll);
+	return devm_add_action_or_reset(dev, cldma_deinit, cldma);
+}
+
+/* Network interfaces, one for each data connection */
+
+struct modem_link {
+	struct mt6765_modem *modem;
+	u32 id;
+};
+
+static void modem_set_link_queue(struct mt6765_modem *modem, u32 id, u32 type)
+{
+	/* 2 is for the common traffic and 3 for the voice */
+	if (id < MODEM_LINKS && (type == 2 || type == 3))
+		WRITE_ONCE(modem->link_queue[id], type == 3 ? 3 : 0);
+}
+
+static netdev_tx_t modem_link_xmit(struct sk_buff *skb, struct net_device *ndev)
+{
+	struct modem_link *link = wwan_netdev_drvpriv(ndev);
+	struct mt6765_modem *modem = link->modem;
+	struct cldma *cldma = &modem->cldma;
+	u32 i, len = skb->len;
+	struct cldma_gpd *gpd;
+	struct cldma_tx *tx;
+	dma_addr_t dma;
+	int q;
+
+	if (skb_linearize(skb))
+		goto drop;
+	dma = dma_map_single(modem->dev, skb->data, len, DMA_TO_DEVICE);
+	if (dma_mapping_error(modem->dev, dma))
+		goto drop;
+
+	spin_lock_bh(&cldma->tx_lock);
+	q = READ_ONCE(modem->link_queue[link->id]);
+	tx = &cldma->tx[q];
+	if (tx->head - tx->tail >= CLDMA_TX_RING - 1) {
+		/* another interface with the same queue has filled it */
+		netif_stop_queue(ndev);
+		spin_unlock_bh(&cldma->tx_lock);
+		dma_unmap_single(modem->dev, dma, len, DMA_TO_DEVICE);
+		return NETDEV_TX_BUSY;
+	}
+	i = tx->head % CLDMA_TX_RING;
+	gpd = &cldma->rings->tx[q][i];
+	tx->buffer[i].skb = skb;
+	tx->buffer[i].dma = dma;
+	gpd->data = cpu_to_le32(lower_32_bits(dma));
+	gpd->len = cpu_to_le16(len);
+	gpd->tx_link = link->id;
+	gpd->valid = 1;
+	dma_wmb();	/* the descriptor before its owner */
+	WRITE_ONCE(gpd->flags, CLDMA_GPD_IRQ | CLDMA_GPD_OWN);
+	tx->head++;
+	/* One stays empty: the hardware must not find its way around */
+	if (tx->head - tx->tail >= CLDMA_TX_RING - 1)
+		netif_stop_queue(ndev);
+	cldma_tx_resume(cldma, q);
+	spin_unlock_bh(&cldma->tx_lock);
+	dev_sw_netstats_tx_add(ndev, 1, len);
+	return NETDEV_TX_OK;
+
+drop:
+	DEV_STATS_INC(ndev, tx_dropped);
+	dev_kfree_skb_any(skb);
+	return NETDEV_TX_OK;
+}
+
+static int modem_link_open(struct net_device *ndev)
+{
+	netif_start_queue(ndev);
+	return 0;
+}
+
+static int modem_link_stop(struct net_device *ndev)
+{
+	netif_stop_queue(ndev);
+	return 0;
+}
+
+static const struct net_device_ops modem_link_netdev_ops = {
+	.ndo_open = modem_link_open,
+	.ndo_stop = modem_link_stop,
+	.ndo_start_xmit = modem_link_xmit,
+};
+
+static void modem_link_setup(struct net_device *ndev)
+{
+	ndev->netdev_ops = &modem_link_netdev_ops;
+	ndev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;
+	ndev->needs_free_netdev = true;
+	ndev->type = ARPHRD_NONE;
+	ndev->flags = IFF_POINTOPOINT | IFF_NOARP;
+	ndev->mtu = MODEM_MTU;
+	ndev->min_mtu = ETH_MIN_MTU;
+	ndev->max_mtu = CLDMA_MAX_MTU;
+	ndev->tx_queue_len = DEFAULT_TX_QUEUE_LEN;
+}
+
+static int modem_link_new(void *ctxt, struct net_device *ndev, u32 id,
+			  struct netlink_ext_ack *extack)
+{
+	struct modem_link *link = wwan_netdev_drvpriv(ndev);
+	struct mt6765_modem *modem = ctxt;
+	int ret;
+
+	if (id >= MODEM_LINKS)
+		return -EINVAL;
+	if (rtnl_dereference(modem->links[id]))
+		return -EBUSY;
+	link->modem = modem;
+	link->id = id;
+	ret = register_netdevice(ndev);
+	if (ret)
+		return ret;
+	rcu_assign_pointer(modem->links[id], ndev);
+	return 0;
+}
+
+static void modem_link_del(void *ctxt, struct net_device *ndev,
+			   struct list_head *head)
+{
+	struct modem_link *link = wwan_netdev_drvpriv(ndev);
+
+	RCU_INIT_POINTER(link->modem->links[link->id], NULL);
+	unregister_netdevice_queue(ndev, head);
+}
+
+static const struct wwan_ops modem_link_ops = {
+	.priv_size = sizeof(struct modem_link),
+	.setup = modem_link_setup,
+	.newlink = modem_link_new,
+	.dellink = modem_link_del,
+};
+
 /* Requests of the modem to the kernel (RPC) */
 
 #define RPC_MAX_ARGS			6
@@ -1034,9 +1674,11 @@ static void rpc_answer(struct mt6765_modem *modem, u32 op,
 		rpc_put_int(modem, words, min(v, 0));
 		rpc_put_int(modem, words, v);
 		return;
-	case RPC_CCMNI_QUEUE:	/* of no use without the data path */
-		if (num != 1)
+	case RPC_CCMNI_QUEUE:	/* not a question: a link and its queue */
+		if (num != 1 || args[0].len < 8)
 			break;
+		modem_set_link_queue(modem, get_unaligned_le32(args[0].data),
+				     get_unaligned_le32(args[0].data + 4));
 		rpc_put_int(modem, words, 0);
 		rpc_put_int(modem, words, 0);
 		return;
@@ -1216,6 +1858,11 @@ static void modem_fail(struct mt6765_modem *modem)
 		wwan_remove_port(modem->at_port);
 		modem->at_port = NULL;
 	}
+	if (modem->has_links) {
+		wwan_unregister_ops(modem->dev);
+		modem->has_links = false;
+	}
+	cldma_stop(modem);
 }
 
 static void modem_crashed(struct mt6765_modem *modem)
@@ -1262,11 +1909,17 @@ static void modem_ready(struct mt6765_modem *modem)
 		.frag_len = CCCI_MTU - sizeof(struct ccci_header),
 	};
 	struct wwan_port *port;
+	int ret;
 
 	if (modem_state(modem) != MODEM_BOOTING)
 		return;
 	WRITE_ONCE(modem->handshake_done, true);
 	cancel_delayed_work(&modem->boot_timeout);
+	ret = wwan_register_ops(modem->dev, &modem_link_ops, modem, 0);
+	if (ret)
+		dev_err(modem->dev, "no network interface: %d\n", ret);
+	else
+		modem->has_links = true;
 	port = wwan_create_port(modem->dev, WWAN_PORT_AT, &modem_at_ops, &caps,
 				modem);
 	if (IS_ERR(port))
@@ -1441,9 +2094,13 @@ static int modem_start(struct mt6765_modem *modem)
 	ret = modem_prepare_memory(modem);
 	if (ret)
 		return ret;
-	ret = modem_power_off(modem);
+	/* The modem looks at the CLDMA while it boots */
+	ret = cldma_start(modem);
 	if (ret)
 		return ret;
+	ret = modem_power_off(modem);
+	if (ret)
+		goto err_cldma;
 	regmap_clear_bits(modem->topckgen, TOP_MD_CLK_GATE,
 			  TOP_MD_CLK_GATE_MASK);
 	ret = modem_power_on(modem);
@@ -1480,6 +2137,8 @@ err_power:
 	modem_power_off(modem);
 	regmap_clear_bits(modem->infracfg, INFRA_MD_SRCCLKENA,
 			  INFRA_MD_SRCCLKENA_MASK);
+err_cldma:
+	cldma_stop(modem);
 	return ret;
 }
 
@@ -1658,6 +2317,8 @@ static int modem_map_registers(struct mt6765_modem *modem,
 		{ "rgu", &modem->rgu },
 		{ "pll", &modem->pll },
 		{ "clksw", &modem->clksw },
+		{ "cldma-ao", &modem->cldma.ao },
+		{ "cldma-pdn", &modem->cldma.pdn },
 	};
 	const struct {
 		const char *name;
@@ -1697,6 +2358,7 @@ static int modem_request_irqs(struct mt6765_modem *modem,
 		irq_handler_t handler;
 		int *irq;
 	} irqs[] = {
+		{ "cldma", cldma_irq, &modem->cldma.irq },
 		{ "ccif0", modem_ccif_irq, &modem->ccif_irq[0] },
 		{ "ccif1", modem_ccif_irq, &modem->ccif_irq[1] },
 		{ "watchdog", modem_wdt_irq, &modem->wdt_irq },
@@ -1781,6 +2443,10 @@ static int mt6765_modem_probe(struct platform_device *pdev)
 	if (!modem->wq)
 		return -ENOMEM;
 	ret = modem_request_irqs(modem, pdev);
+	if (ret)
+		return ret;
+
+	ret = cldma_init(modem);
 	if (ret)
 		return ret;
 

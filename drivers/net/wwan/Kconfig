@@ -83,9 +83,9 @@ config MTK_MT6765_MODEM
 	select REGMAP_MMIO
 	help
 	  This driver starts the modem inside the MediaTek MT6765 and gives
-	  access to its AT commands through the WWAN subsystem. The modem also
-	  needs a program which serves its calibration files through
-	  /dev/mt6765-modem-fs. The mobile data is not supported yet.
+	  access to its AT commands and data connections through the WWAN
+	  subsystem. The modem also needs a program which serves its
+	  calibration files through /dev/mt6765-modem-fs.
 
 	  To compile this driver as a module, choose M here: the module will be
 	  called mt6765_modem.
