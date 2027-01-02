@@ -12,14 +12,15 @@ maintainers:
 description:
   The MT6765 has a processor for the mobile networks. The bootloader loads its
   firmware, and the kernel starts it and talks to it through shared memory,
-  with a mailbox (CCIF) as the doorbell.
+  with a mailbox (CCIF) as the doorbell. The packets of the data connections
+  go through a DMA controller (CLDMA).
 
 properties:
   compatible:
     const: mediatek,mt6765-modem
 
   reg:
-    maxItems: 7
+    maxItems: 9
 
   reg-names:
     items:
@@ -30,15 +31,18 @@ properties:
       - const: rgu
       - const: pll
       - const: clksw
+      - const: cldma-ao
+      - const: cldma-pdn
 
   interrupts:
-    maxItems: 3
+    maxItems: 4
 
   interrupt-names:
     items:
       - const: ccif0
       - const: ccif1
       - const: watchdog
+      - const: cldma
 
   clocks:
     maxItems: 7
@@ -121,13 +125,16 @@ examples:
                   <0 0x20000000 0 0x1000>,
                   <0 0x200f0000 0 0x1000>,
                   <0 0x20140000 0 0x1000>,
-                  <0 0x20150000 0 0x1000>;
+                  <0 0x20150000 0 0x1000>,
+                  <0 0x10014000 0 0x1000>,
+                  <0 0x1021b000 0 0x1000>;
             reg-names = "ccif-ap", "ccif-md", "status", "boot", "rgu", "pll",
-                        "clksw";
+                        "clksw", "cldma-ao", "cldma-pdn";
             interrupts = <GIC_SPI 148 IRQ_TYPE_LEVEL_LOW>,
                          <GIC_SPI 149 IRQ_TYPE_LEVEL_LOW>,
-                         <GIC_SPI 261 IRQ_TYPE_EDGE_FALLING>;
-            interrupt-names = "ccif0", "ccif1", "watchdog";
+                         <GIC_SPI 261 IRQ_TYPE_EDGE_FALLING>,
+                         <GIC_SPI 165 IRQ_TYPE_LEVEL_HIGH>;
+            interrupt-names = "ccif0", "ccif1", "watchdog", "cldma";
             clocks = <&infracfg CLK_IFR_CLDMA_BCLK>,
                      <&infracfg CLK_IFR_CCIF_AP>,
                      <&infracfg CLK_IFR_CCIF_MD>,
