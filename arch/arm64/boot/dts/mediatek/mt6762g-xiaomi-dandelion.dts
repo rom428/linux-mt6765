@@ -139,18 +139,19 @@
 		 * The bootloader also protects these areas from the GPU: its
 		 * reads return zero and its writes are dropped. The CPU can
 		 * use them, so nothing else shows that they are protected.
+		 * The first two are the memory shared with the modem.
 		 */
-		gpu_protected0: memory@78000000 {
+		modem_smem: memory@78000000 {
 			reg = <0x00 0x78000000 0x00 0x170000>;
 			no-map;
 		};
 
-		gpu_protected1: memory@7c000000 {
+		modem_ccb: memory@7c000000 {
 			reg = <0x00 0x7c000000 0x00 0x400000>;
 			no-map;
 		};
 
-		gpu_protected2: memory@9f900000 {
+		gpu_protected: memory@9f900000 {
 			reg = <0x00 0x9f900000 0x00 0x600000>;
 			no-map;
 		};
@@ -498,6 +499,14 @@
 	sd-uhs-sdr50;
 	vmmc-supply = <&mt6357_vmch_reg>;
 	vqmmc-supply = <&mt6357_vmc_reg>;
+};
+
+&modem {
+	memory-region = <&modem_smem>, <&modem_ccb>;
+	vmodem-supply = <&mt6357_vmodem_reg>;
+	mediatek,rf-set-index = <9>;
+	mediatek,no-32k-crystal;
+	status = "okay";
 };
 
 &pwrap {
