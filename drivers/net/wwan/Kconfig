@@ -75,6 +75,21 @@ config QCOM_BAM_DMUX
 	  To compile this driver as a module, choose M here: the module will be
 	  called qcom_bam_dmux.
 
+config MTK_MT6765_MODEM
+	tristate "MediaTek MT6765 modem driver"
+	depends on (ARCH_MEDIATEK && OF) || COMPILE_TEST
+	depends on HAS_IOMEM && OF_RESERVED_MEM
+	select MFD_SYSCON
+	select REGMAP_MMIO
+	help
+	  This driver starts the modem inside the MediaTek MT6765 and gives
+	  access to its AT commands through the WWAN subsystem. The modem also
+	  needs a program which serves its calibration files through
+	  /dev/mt6765-modem-fs. The mobile data is not supported yet.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called mt6765_modem.
+
 config RPMSG_WWAN_CTRL
 	tristate "RPMSG WWAN control driver"
 	depends on RPMSG
