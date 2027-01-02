@@ -1,0 +1,149 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/mediatek,mt6765-modem.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6765 modem
+
+maintainers:
+  - Matthias Brugger <matthias.bgg@gmail.com>
+
+description:
+  The MT6765 has a processor for the mobile networks. The bootloader loads its
+  firmware, and the kernel starts it and talks to it through shared memory,
+  with a mailbox (CCIF) as the doorbell.
+
+properties:
+  compatible:
+    const: mediatek,mt6765-modem
+
+  reg:
+    maxItems: 7
+
+  reg-names:
+    items:
+      - const: ccif-ap
+      - const: ccif-md
+      - const: status
+      - const: boot
+      - const: rgu
+      - const: pll
+      - const: clksw
+
+  interrupts:
+    maxItems: 3
+
+  interrupt-names:
+    items:
+      - const: ccif0
+      - const: ccif1
+      - const: watchdog
+
+  clocks:
+    maxItems: 7
+
+  clock-names:
+    items:
+      - const: cldma
+      - const: ccif0-ap
+      - const: ccif0-md
+      - const: ccif1-ap
+      - const: ccif1-md
+      - const: ccif2-ap
+      - const: ccif2-md
+
+  memory-region:
+    items:
+      - description: Shared memory with the queues of messages
+      - description: Shared memory with the logs of the modem
+
+  vmodem-supply: true
+
+  mediatek,infracfg:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Controller of the bus protection
+
+  mediatek,scpsys:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Controller of the power domain
+
+  mediatek,topckgen:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Controller of the clock gates
+
+  mediatek,apmixedsys:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Controller of the reference clock
+
+  mediatek,rf-set-index:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description:
+      Number of the radio settings of the board. The modem asks for it and
+      picks one of the sets in its firmware.
+
+  mediatek,no-32k-crystal:
+    type: boolean
+    description: The board has no crystal for the 32 kHz clock.
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - interrupt-names
+  - clocks
+  - clock-names
+  - memory-region
+  - vmodem-supply
+  - mediatek,infracfg
+  - mediatek,scpsys
+  - mediatek,topckgen
+  - mediatek,apmixedsys
+  - mediatek,rf-set-index
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/mt6765-clk.h>
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        modem@10209000 {
+            compatible = "mediatek,mt6765-modem";
+            reg = <0 0x10209000 0 0x1000>,
+                  <0 0x1020a000 0 0x1000>,
+                  <0 0x1020e300 0 0x8>,
+                  <0 0x20000000 0 0x1000>,
+                  <0 0x200f0000 0 0x1000>,
+                  <0 0x20140000 0 0x1000>,
+                  <0 0x20150000 0 0x1000>;
+            reg-names = "ccif-ap", "ccif-md", "status", "boot", "rgu", "pll",
+                        "clksw";
+            interrupts = <GIC_SPI 148 IRQ_TYPE_LEVEL_LOW>,
+                         <GIC_SPI 149 IRQ_TYPE_LEVEL_LOW>,
+                         <GIC_SPI 261 IRQ_TYPE_EDGE_FALLING>;
+            interrupt-names = "ccif0", "ccif1", "watchdog";
+            clocks = <&infracfg CLK_IFR_CLDMA_BCLK>,
+                     <&infracfg CLK_IFR_CCIF_AP>,
+                     <&infracfg CLK_IFR_CCIF_MD>,
+                     <&infracfg CLK_IFR_CCIF1_AP>,
+                     <&infracfg CLK_IFR_CCIF1_MD>,
+                     <&infracfg CLK_IFR_CCIF2_AP>,
+                     <&infracfg CLK_IFR_CCIF2_MD>;
+            clock-names = "cldma", "ccif0-ap", "ccif0-md", "ccif1-ap",
+                          "ccif1-md", "ccif2-ap", "ccif2-md";
+            memory-region = <&modem_smem>, <&modem_ccb>;
+            vmodem-supply = <&mt6357_vmodem_reg>;
+            mediatek,infracfg = <&infracfg>;
+            mediatek,scpsys = <&scpsys>;
+            mediatek,topckgen = <&topckgen>;
+            mediatek,apmixedsys = <&apmixed>;
+            mediatek,rf-set-index = <9>;
+            mediatek,no-32k-crystal;
+        };
+    };
